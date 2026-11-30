@@ -1,0 +1,83 @@
+"""Load the per-request traffic traces produced by scripts/prepare_traces.py
+
+Turns a prepared parquet file into plain NumPy arrays for the simulator, with helpers for working with time:
+    * load_trace: reads a parquet file into a Trace (arrival seconds, prompt tokens, reply tokens per request)
+    * Trace.day_starts: start time in seconds of each day in the trace
+    * Trace.window: index range of the requests arriving in a time window
+    * Trace.second_of_day: seconds since midnight, used for the time-of-day features
+    * Trace.scaled: a heavier or lighter version of the traffic with the same daily shape
+
+Notes:
+    * All times are seconds since midnight UTC of the trace's first day
+    * Only this module deals with parquet files and timestamps; the simulator only sees plain numbers
+"""
+from dataclasses import dataclass
+import numpy as np
+import pandas as pd
+
+DAY_S = 24 * 3600
+
+
+@dataclass
+class Trace:
+    """One row per request, sorted by arrival time
+
+    arrival_s is seconds since `start` (midnight UTC of the first day), at microsecond precision
+    """
+    start: pd.Timestamp
+    arrival_s: np.ndarray
+    context_tokens: np.ndarray
+    generated_tokens: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.arrival_s)
+
+    @property
+    def duration_s(self) -> float:
+        return float(self.arrival_s[-1]) if len(self) else 0.0
+
+    def day_starts(self) -> list[int]:
+        """Start time (s) of every full day in the trace"""
+        return [d * DAY_S for d in range(int(self.duration_s // DAY_S))]
+
+    def window(self, t0: float, t1: float) -> tuple[int, int]:
+        """Index range of requests arriving in [t0, t1)"""
+        return int(np.searchsorted(self.arrival_s, t0)), int(np.searchsorted(self.arrival_s, t1))
+
+    @staticmethod
+    def second_of_day(t: float) -> float:
+        return t % DAY_S
+
+    def scaled(self, factor: float, seed: int = 0) -> "Trace":
+        """Change traffic volume by `factor` while keeping its daily shape.
+
+        factor < 1 keeps a random subset of requests. factor > 1 adds copies of
+        requests shifted by up to 1 s. Use when the trace is too light (or heavy)
+        for the replica budget.
+        """
+        rng = np.random.default_rng(seed)
+        whole, frac = int(factor), factor - int(factor)
+        parts = [np.arange(len(self))] * whole
+        if frac > 0:
+            parts.append(np.flatnonzero(rng.random(len(self)) < frac))
+        idx = np.concatenate(parts) if parts else np.array([], dtype=np.int64)
+        jitter = np.zeros(len(idx))
+        if whole >= 1:
+            jitter[len(self):] = rng.random(len(idx) - len(self))
+        t = self.arrival_s[idx] + jitter
+        order = np.argsort(t, kind="stable")
+        return Trace(self.start, t[order], self.context_tokens[idx][order], self.generated_tokens[idx][order])
+
+
+def load_trace(path: str) -> Trace:
+    df = pd.read_parquet(path)
+    ts = pd.to_datetime(df["timestamp"], utc=True)
+    start = ts.iloc[0].normalize()
+    arrival = (ts - start).dt.total_seconds().to_numpy(dtype=np.float64)
+    order = np.argsort(arrival, kind="stable")
+    return Trace(
+        start=start,
+        arrival_s=arrival[order],
+        context_tokens=df["context_tokens"].to_numpy()[order],
+        generated_tokens=df["generated_tokens"].to_numpy()[order],
+    )
