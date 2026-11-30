@@ -3,9 +3,13 @@
 MDP summary:
     * Step: one decision interval (default 30 s)
     * Action: Discrete(3) -> {0: remove a replica, 1: hold, 2: add a replica}
-    * Observation: [queue length, batch occupancy, warm replicas, warming replicas, request rate, token rate, sin(time of day), cos(time of day)]
+    * Observation: 10 raw (unscaled) features, indexed by the OBS_* constants below: waiting requests, prefill backlog (s), KV occupancy, warm replicas, warming replicas, request rate (/s), token rate (/s), sin and cos of time of day, weekend flag
     * Reward: -(replica cost + SLO penalty + churn penalty) for the interval
     * Episodes: one day of trace. The task is continuing, so the episode end is a time limit: `truncated=True`, `terminated` is always False
+
+Notes:
+    * Observations are not scaled here: PPO normalizes them with VecNormalize, and tabular Q-learning bins raw values (its bin edges are in seconds)
+    * Rates are averaged over the last decision interval
 """
 import math
 import gymnasium as gym
@@ -14,19 +18,27 @@ from gymnasium import spaces
 from .config import EnvConfig
 from .metrics import EpisodeRecorder
 from .simulator import EndpointSimulator
-from .trace import Trace
+from .trace import DAY_S, Trace
 
 ACTION_TO_DELTA = (-1, 0, 1)
 
-# Rough scales so every observation feature is O(1). Adjust once the real trace is in
-OBS_SCALE = np.array([100.0, 1.0, 10.0, 10.0, 10.0, 20000.0, 1.0, 1.0], dtype=np.float32)
+OBS_WAITING = 0
+OBS_BACKLOG = 1
+OBS_KV_OCC = 2
+OBS_WARM = 3
+OBS_WARMING = 4
+OBS_REQ_RATE = 5
+OBS_TOK_RATE = 6
+OBS_SIN_TOD = 7
+OBS_COS_TOD = 8
+OBS_WEEKEND = 9
+N_OBS = 10
 
 
 class AutoscalerEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, trace: Trace, cfg: EnvConfig | None = None, day_starts: list[int] | None = None,
-                 normalize_obs: bool = True):
+    def __init__(self, trace: Trace, cfg: EnvConfig | None = None, day_starts: list[int] | None = None):
         """
         trace: per-request trace to replay
         day_starts: start times (s) an episode may begin at (e.g. train days only)
@@ -36,13 +48,15 @@ class AutoscalerEnv(gym.Env):
         self.trace = trace
         self.cfg = cfg or EnvConfig()
         self.day_starts = day_starts if day_starts is not None else (trace.day_starts() or [0])
-        self.normalize_obs = normalize_obs
         self.action_space = spaces.Discrete(3)
-        
-        low = np.array([0, 0, 0, 0, 0, 0, -1, -1], dtype=np.float32)
-        high = np.full(8, 1e6, dtype=np.float32)
-        high[6:] = 1.0
-        self.observation_space = spaces.Box(low=low, high=high, dtype=np.float32)
+
+        # smallest and largest value each feature can take; counts and rates have no upper limit
+        obs_min = np.zeros(N_OBS, dtype=np.float32)
+        obs_max = np.full(N_OBS, np.inf, dtype=np.float32)
+        obs_min[[OBS_SIN_TOD, OBS_COS_TOD]] = -1.0
+        obs_max[[OBS_KV_OCC, OBS_SIN_TOD, OBS_COS_TOD, OBS_WEEKEND]] = 1.0
+        obs_max[[OBS_WARM, OBS_WARMING]] = self.cfg.sim.max_replicas
+        self.observation_space = spaces.Box(low=obs_min, high=obs_max, dtype=np.float32)
 
         self.sim: EndpointSimulator | None = None
         self.recorder: EpisodeRecorder | None = None
@@ -50,20 +64,17 @@ class AutoscalerEnv(gym.Env):
 
     def _obs(self) -> np.ndarray:
         sim = self.sim
-        sod = self.trace.second_of_day(sim.t)
-        angle = 2 * math.pi * sod / 86400
-        obs = np.array([
-            sim.queued,
-            sim.utilization,
-            sim.warm,
-            len(sim.warming_replicas),
-            self._last_rates[0],
-            self._last_rates[1],
-            math.sin(angle),
-            math.cos(angle),
-        ], dtype=np.float32)
-        if self.normalize_obs:
-            obs[:6] = obs[:6] / OBS_SCALE[:6]
+        angle = 2 * math.pi * self.trace.second_of_day(sim.t) / DAY_S
+        obs = np.zeros(N_OBS, dtype=np.float32)
+        obs[OBS_WAITING] = sim.waiting
+        obs[OBS_BACKLOG] = sim.prefill_backlog_s
+        obs[OBS_KV_OCC] = sim.kv_occupancy
+        obs[OBS_WARM] = sim.warm
+        obs[OBS_WARMING] = len(sim.warming_replicas)
+        obs[OBS_REQ_RATE], obs[OBS_TOK_RATE] = self._last_rates
+        obs[OBS_SIN_TOD] = math.sin(angle)
+        obs[OBS_COS_TOD] = math.cos(angle)
+        obs[OBS_WEEKEND] = float(self.trace.is_weekend(sim.t))
         return obs
 
     def _info(self, applied: int = 0, stats=None) -> dict:
@@ -72,8 +83,8 @@ class AutoscalerEnv(gym.Env):
             "t": sim.t,
             "replicas": sim.total_replicas,
             "warm": sim.warm,
-            "queued": sim.queued,
-            "utilization": sim.utilization,
+            "waiting": sim.waiting,
+            "kv_occupancy": sim.kv_occupancy,
             "applied_delta": applied,
         }
         if stats is not None:

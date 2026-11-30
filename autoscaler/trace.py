@@ -5,6 +5,7 @@ Turns a prepared parquet file into plain NumPy arrays for the simulator, with he
     * Trace.day_starts: start time in seconds of each day in the trace
     * Trace.window: index range of the requests arriving in a time window
     * Trace.second_of_day: seconds since midnight, used for the time-of-day features
+    * Trace.is_weekend: whether a time falls on Saturday or Sunday (UTC)
     * Trace.scaled: a heavier or lighter version of the traffic with the same daily shape
 
 Notes:
@@ -47,6 +48,11 @@ class Trace:
     @staticmethod
     def second_of_day(t: float) -> float:
         return t % DAY_S
+
+    def is_weekend(self, t: float) -> bool:
+        """True if time t (seconds since `start`) falls on a Saturday or Sunday, UTC"""
+        weekday = (self.start.day_of_week + int(t // DAY_S)) % 7
+        return weekday >= 5
 
     def scaled(self, factor: float, seed: int = 0) -> "Trace":
         """Change traffic volume by `factor` while keeping its daily shape.

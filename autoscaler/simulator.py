@@ -50,6 +50,9 @@ class EndpointSimulator:
         self.request_completions: list[tuple[float, int, float]] = []  # heap of (finish time, replica id, kv)
         self.request_queue: deque[int] = deque()
 
+        if not cfg.min_replicas <= cfg.initial_replicas <= cfg.max_replicas:
+            raise ValueError(f"initial_replicas={cfg.initial_replicas} must lie in "
+                             f"[min_replicas={cfg.min_replicas}, max_replicas={cfg.max_replicas}]")
         for _ in range(cfg.initial_replicas):
             self._new_replica(warm=True)
 
@@ -94,15 +97,28 @@ class EndpointSimulator:
         return len(self.warm_replicas) + len(self.warming_replicas)
 
     @property
-    def queued(self) -> int:
+    def waiting(self) -> int:
+        """Requests that have not started prefill (the global queue)"""
         return len(self.request_queue)
 
     @property
-    def utilization(self) -> float:
+    def prefill_backlog_s(self) -> float:
+        """Mean seconds until each warm replica can start a new prefill (0 while prefills are not queued per replica)"""
+        return 0.0
+
+    @property
+    def kv_occupancy(self) -> float:
+        """Share of warm replicas' capacity in use (batch slots for now); 1.0 when nothing is warm"""
         if not self.warm_replicas:
             return 1.0
         running = sum(self.replicas_to_requests[r] for r in self.warm_replicas)
         return running / (len(self.warm_replicas) * self.cfg.batch_cap)
+
+    @property
+    def in_flight_per_replica(self) -> float:
+        """Running plus waiting requests per warm replica"""
+        running = sum(self.replicas_to_requests[r] for r in self.warm_replicas)
+        return (running + self.waiting) / max(self.warm, 1)
 
     # replica helpers
 

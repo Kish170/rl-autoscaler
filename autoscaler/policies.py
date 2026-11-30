@@ -34,7 +34,7 @@ class HPAPolicy:
 
         * No change while |metric / target - 1| <= tolerance
         * Scale-down uses the highest recommendation over the stabilization window (default 300 s), so a short dip doesn't remove replicas
-        * metric = "utilization": fraction of warm batch slots in use; metric = "queue": waiting requests per warm replica
+        * metric = "utilization": share of warm capacity in use (sim.kv_occupancy); metric = "queue": waiting requests per warm replica
     """
 
     def __init__(self, target: float = 0.8, metric: str = "utilization", tolerance: float = 0.1,
@@ -52,8 +52,8 @@ class HPAPolicy:
 
     def _metric(self, sim: EndpointSimulator) -> float:
         if self.metric == "utilization":
-            return sim.utilization
-        return sim.queued / max(sim.warm, 1)
+            return sim.kv_occupancy
+        return sim.waiting / max(sim.warm, 1)
 
     def act(self, sim: EndpointSimulator) -> int:
         current = max(sim.warm, 1)
