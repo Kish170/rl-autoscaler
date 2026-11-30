@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rl-autoscaler"
+version = "0.1.0"
+description = "RL autoscaling for LLM inference: simulator, environment, reference policies and agents"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["autoscaler", "agents"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

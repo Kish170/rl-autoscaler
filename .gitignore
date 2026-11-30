@@ -1,0 +1,24 @@
+# Raw and processed traces are large; regenerate them with the scripts in scripts/
+data/raw/
+data/processed/*.parquet
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Experiment outputs
+results/
+runs/
+*.zip
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# editable install metadata
+*.egg-info/
+build/
