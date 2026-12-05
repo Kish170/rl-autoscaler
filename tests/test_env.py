@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from gymnasium.utils.env_checker import check_env
-from autoscaler.config import EnvConfig, SimConfig
+from autoscaler.config import SERVICE_MODEL, EnvConfig, ServiceConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
 from autoscaler.simulator import EndpointSimulator
@@ -48,6 +48,16 @@ def test_episode_truncates_and_never_terminates():
             break
     assert steps == 3600 // env.cfg.sim.decision_interval_s
     assert "episode_metrics" in info
+
+
+def test_service_config_defaults_come_from_the_fitted_model():
+    service = ServiceConfig()
+    assert service.prefill_c1_s == SERVICE_MODEL["prefill"]["c1_s"]
+    assert service.decode_c2_s == SERVICE_MODEL["decode"]["c2_s"]
+    assert (service.fit_max_batch, service.fit_max_context) == (256, 13312)
+    # a 2,000-token prompt takes c0 + c1 * 2000 + c2 * 2000^2 seconds to prefill
+    c = SERVICE_MODEL["prefill"]
+    assert np.isclose(service.prefill_s(2000), c["c0_s"] + c["c1_s"] * 2000 + c["c2_s"] * 2000 ** 2)
 
 
 def test_lone_request_timing_is_exact():

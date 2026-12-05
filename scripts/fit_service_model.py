@@ -12,15 +12,19 @@ Usage: python scripts/fit_service_model.py [--max-batch N] [--max-context N]
 
 Notes:
     * Reads the Vidur CSVs from data/raw/vidur/ (fetched by download_traces.py)
-    * Prints the coefficients to paste into ServiceConfig, with fit errors
+    * Writes the coefficients, the fitted range and the fit errors to autoscaler/service_model.json, which config.py loads as the ServiceConfig defaults
+    * Default range: batches up to 256 (the per-replica cap on running requests) and contexts up to 13,312 tokens (the largest prompt + reply) both lie inside Vidur's profiled range
 """
 import argparse
+import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
 
 N_LAYERS = 32
-VIDUR_DIR = Path(__file__).resolve().parents[1] / "data" / "raw" / "vidur"
+REPO = Path(__file__).resolve().parents[1]
+VIDUR_DIR = REPO / "data" / "raw" / "vidur"
+OUT_PATH = REPO / "autoscaler" / "service_model.json"
 
 
 def op_time_ms(df: pd.DataFrame) -> pd.Series:
@@ -37,10 +41,18 @@ def fit(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return coef, rel_err
 
 
+def print_worst(label: str, inputs: pd.DataFrame, actual_s: np.ndarray, fitted_s: np.ndarray, rel_err: np.ndarray, n: int = 5):
+    """Print the n rows with the largest relative error"""
+    print(f"{label}: largest relative errors")
+    for i in np.argsort(rel_err)[::-1][:n]:
+        row = ", ".join(f"{col}={inputs.iloc[i][col]:g}" for col in inputs.columns)
+        print(f"    {row}: actual {1000 * actual_s[i]:7.2f} ms, fitted {1000 * fitted_s[i]:7.2f} ms, error {rel_err[i]:.1%}")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--max-context", type=int, default=8192, help="largest prompt/context to fit over")
-    parser.add_argument("--max-batch", type=int, default=128, help="largest decode batch to fit over")
+    parser.add_argument("--max-context", type=int, default=13312, help="largest prompt/context to fit over")
+    parser.add_argument("--max-batch", type=int, default=256, help="largest decode batch to fit over")
     args = parser.parse_args()
 
     mlp = pd.read_csv(VIDUR_DIR / "mlp.csv")
@@ -54,23 +66,36 @@ def main():
     # prefill: one request, empty cache, prompt of `prefill_chunk_size` tokens
     prefill = att[att.is_prefill & (att.kv_cache_size == 0) & (att.prefill_chunk_size <= args.max_context)]
     ctx = prefill.prefill_chunk_size.to_numpy(dtype=float)
-    y = N_LAYERS * (mlp_ms(ctx) + prefill.ms.to_numpy()) / 1000
-    prefill_coef, prefill_err = fit(np.c_[np.ones_like(ctx), ctx, ctx ** 2], y)
+    prefill_y = N_LAYERS * (mlp_ms(ctx) + prefill.ms.to_numpy()) / 1000
+    prefill_X = np.c_[np.ones_like(ctx), ctx, ctx ** 2]
+    prefill_coef, prefill_err = fit(prefill_X, prefill_y)
 
     # decode: batch of B requests, each with `kv_cache_size` tokens of context
     decode = att[~att.is_prefill & (att.batch_size <= args.max_batch) & (att.kv_cache_size <= args.max_context)]
     B = decode.batch_size.to_numpy(dtype=float)
     K_sum = B * decode.kv_cache_size.to_numpy(dtype=float)
-    y = N_LAYERS * (mlp_ms(B) + decode.ms.to_numpy()) / 1000
-    decode_coef, decode_err = fit(np.c_[np.ones_like(B), B, K_sum], y)      
-    
+    decode_y = N_LAYERS * (mlp_ms(B) + decode.ms.to_numpy()) / 1000
+    decode_X = np.c_[np.ones_like(B), B, K_sum]
+    decode_coef, decode_err = fit(decode_X, decode_y)
+
+    service_model = {
+        "fit_range": {"max_batch": args.max_batch, "max_context": args.max_context},
+        "prefill": {
+            "c0_s": prefill_coef[0], "c1_s": prefill_coef[1], "c2_s": prefill_coef[2],
+            "points": len(ctx), "median_rel_err": np.median(prefill_err), "max_rel_err": prefill_err.max(),
+        },
+        "decode": {
+            "c0_s": decode_coef[0], "c1_s": decode_coef[1], "c2_s": decode_coef[2],
+            "points": len(B), "median_rel_err": np.median(decode_err), "p95_rel_err": np.quantile(decode_err, 0.95),
+        },
+    }
+    OUT_PATH.write_text(json.dumps(service_model, indent=2, default=float) + "\n")
+
     print(f"prefill: {len(ctx)} points, median error {np.median(prefill_err):.1%}, max {prefill_err.max():.1%}")
     print(f"decode: {len(B)} points, median error {np.median(decode_err):.1%}, 95th pct {np.quantile(decode_err, 0.95):.1%}\n")
-    print("ServiceConfig values:")
-    for name, v in zip(["prefill_c0_s", "prefill_c1_s", "prefill_c2_s"], prefill_coef):
-        print(f"    {name}: float = {v:.3e}")
-    for name, v in zip(["decode_c0_s", "decode_c1_s", "decode_c2_s"], decode_coef):
-        print(f"    {name}: float = {v:.3e}")
+    print_worst("prefill", prefill[["prefill_chunk_size"]], prefill_y, prefill_X @ prefill_coef, prefill_err)
+    print_worst("decode", decode[["batch_size", "kv_cache_size"]], decode_y, decode_X @ decode_coef, decode_err)
+    print(f"\nwrote {OUT_PATH.relative_to(REPO)}")
     print("\nexamples:")
     for n in (500, 2511, 8000):
         print(f"  prefill {n:5d} tokens       = {1000 * (prefill_coef @ [1, n, n * n]):6.1f} ms")

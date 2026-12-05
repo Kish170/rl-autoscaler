@@ -11,5 +11,8 @@ requires-python = ">=3.10"
 [tool.setuptools]
 packages = ["autoscaler", "agents"]
 
+[tool.setuptools.package-data]
+autoscaler = ["service_model.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

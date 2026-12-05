@@ -8,9 +8,14 @@ All tunable settings live here as dataclasses, grouped by the part of the system
 
 Notes:
     * All modules read settings through EnvConfig
+    * The ServiceConfig defaults come from service_model.json, written by scripts/fit_service_model.py, so fitted numbers are never copied by hand
 """
 from dataclasses import dataclass, field
+import json
+from pathlib import Path
 import numpy as np
+
+SERVICE_MODEL = json.loads((Path(__file__).parent / "service_model.json").read_text())
 
 
 @dataclass
@@ -23,15 +28,17 @@ class ServiceConfig:
         K_sum = total context tokens across those requests (= B * average context)
         One decode step produces one token for every request in the batch.
 
-    Coefficients are least-squares fits to Vidur's A100 profiling data
-    time_scale multiplies every time (x0.75 / x1.25 for the robustness check).
+    Coefficients are least-squares fits to Vidur's A100 profiling data, valid for batches up to fit_max_batch and contexts up to fit_max_context
+    time_scale multiplies every time (x0.75 / x1.25 for the robustness check)
     """
-    prefill_c0_s: float = 5.31e-3
-    prefill_c1_s: float = 8.40e-5
-    prefill_c2_s: float = 2.26e-9
-    decode_c0_s: float = 1.064e-2
-    decode_c1_s: float = 2.796e-5
-    decode_c2_s: float = 8.087e-8
+    prefill_c0_s: float = SERVICE_MODEL["prefill"]["c0_s"]
+    prefill_c1_s: float = SERVICE_MODEL["prefill"]["c1_s"]
+    prefill_c2_s: float = SERVICE_MODEL["prefill"]["c2_s"]
+    decode_c0_s: float = SERVICE_MODEL["decode"]["c0_s"]
+    decode_c1_s: float = SERVICE_MODEL["decode"]["c1_s"]
+    decode_c2_s: float = SERVICE_MODEL["decode"]["c2_s"]
+    fit_max_batch: int = SERVICE_MODEL["fit_range"]["max_batch"]
+    fit_max_context: int = SERVICE_MODEL["fit_range"]["max_context"]
     time_scale: float = 1.0
 
     def prefill_s(self, ctx):
