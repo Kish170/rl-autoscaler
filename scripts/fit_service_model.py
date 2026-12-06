@@ -1,4 +1,4 @@
-"""Fit the request-timing formulas in ServiceConfig to Vidur's A100 profiling data.
+"""Fit the request-timing formulas in ServiceConfig to Vidur's A100 profiling data
 
 Vidur times every operation (MLP and Attention) of ONE transformer layer (Llama-3-8B has 32 identical layers), in milliseconds under different batches and context sizes:
     * mlp.csv: dense math, indexed by num_tokens in the GPU pass
@@ -42,11 +42,17 @@ def fit(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def print_worst(label: str, inputs: pd.DataFrame, actual_s: np.ndarray, fitted_s: np.ndarray, rel_err: np.ndarray, n: int = 5):
-    """Print the n rows with the largest relative error"""
+    """Print the n distinct inputs with the largest relative error (Vidur repeats some profiled rows)"""
     print(f"{label}: largest relative errors")
-    for i in np.argsort(rel_err)[::-1][:n]:
+    shown = set()
+    for i in np.argsort(rel_err)[::-1]:
         row = ", ".join(f"{col}={inputs.iloc[i][col]:g}" for col in inputs.columns)
+        if row in shown:
+            continue
+        shown.add(row)
         print(f"    {row}: actual {1000 * actual_s[i]:7.2f} ms, fitted {1000 * fitted_s[i]:7.2f} ms, error {rel_err[i]:.1%}")
+        if len(shown) == n:
+            break
 
 
 def main():
@@ -89,7 +95,7 @@ def main():
             "points": len(B), "median_rel_err": np.median(decode_err), "p95_rel_err": np.quantile(decode_err, 0.95),
         },
     }
-    OUT_PATH.write_text(json.dumps(service_model, indent=2, default=float) + "\n")
+    OUT_PATH.write_text(json.dumps(service_model, indent=2) + "\n")
 
     print(f"prefill: {len(ctx)} points, median error {np.median(prefill_err):.1%}, max {prefill_err.max():.1%}")
     print(f"decode: {len(B)} points, median error {np.median(decode_err):.1%}, 95th pct {np.quantile(decode_err, 0.95):.1%}\n")

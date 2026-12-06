@@ -1,4 +1,4 @@
-"""Run the reference policies over one or more days of a trace and print the metrics.
+"""Run the reference policies over one or more days of a trace and print the metrics
 
 Usage:
     * python scripts/run_baselines.py data/processed/code.parquet --days 5 6
