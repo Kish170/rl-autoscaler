@@ -5,28 +5,33 @@ State (one table row per combination):
     * warm replicas: 0 to max_replicas
     * time of day: 6 four-hour buckets
     * warming flag: at least one replica in cold start
-    * weekend flag: only when use_weekend is set, otherwise that axis has a single bin
+    * weekend flag: only when QLearningConfig.use_weekend is set, otherwise that axis has a single bin
+
+Training is one-step Q-learning with epsilon-greedy exploration; settings live in QLearningConfig.
 
 Notes:
     * The env returns raw observations, so the backlog edges are in seconds
     * T is read from SimConfig.slo_ttft_s, which ticket 02 sets from measured TTFTs
+    * The day end is a time limit, not a terminal state, so truncated steps still bootstrap from the next state
 """
 import math
 import numpy as np
-from autoscaler.config import SimConfig
+from autoscaler.config import QLearningConfig, SimConfig
 from autoscaler.env import OBS_BACKLOG, OBS_COS_TOD, OBS_SIN_TOD, OBS_WARM, OBS_WARMING, OBS_WEEKEND
 
 BACKLOG_EDGES_T = (0.0, 0.25, 0.5, 1.0)
 N_TIME_BUCKETS = 6
 N_ACTIONS = 3
+HOLD = 1
 
 
 class QLearningAgent:
-    def __init__(self, cfg: SimConfig, use_weekend: bool = True):
+    def __init__(self, cfg: SimConfig, ql: QLearningConfig | None = None):
+        self.ql = ql or QLearningConfig()
         self.backlog_edges_s = np.array(BACKLOG_EDGES_T) * cfg.slo_ttft_s
         self.max_replicas = cfg.max_replicas
-        self.use_weekend = use_weekend
-        self.state_shape = (len(BACKLOG_EDGES_T) + 1, cfg.max_replicas + 1, N_TIME_BUCKETS, 2, 2 if use_weekend else 1)
+        self.state_shape = (len(BACKLOG_EDGES_T) + 1, cfg.max_replicas + 1, N_TIME_BUCKETS, 2,
+                            2 if self.ql.use_weekend else 1)
         self.n_states = int(np.prod(self.state_shape))
         self.q = np.zeros((self.n_states, N_ACTIONS))
 
@@ -38,5 +43,41 @@ class QLearningAgent:
         angle = math.atan2(obs[OBS_SIN_TOD], obs[OBS_COS_TOD]) % (2 * math.pi)
         time_bucket = min(int(angle / (2 * math.pi) * N_TIME_BUCKETS), N_TIME_BUCKETS - 1)
         warming = int(obs[OBS_WARMING] > 0)
-        weekend = int(obs[OBS_WEEKEND] > 0.5) if self.use_weekend else 0
+        weekend = int(obs[OBS_WEEKEND] > 0.5) if self.ql.use_weekend else 0
         return int(np.ravel_multi_index((backlog, warm, time_bucket, warming, weekend), self.state_shape))
+
+    def greedy_action(self, s: int) -> int:
+        """Best action in state s, preferring hold on ties (so unvisited states hold)"""
+        row = self.q[s]
+        return HOLD if row[HOLD] == row.max() else int(row.argmax())
+
+    def epsilon(self, episode: int, n_episodes: int) -> float:
+        ql = self.ql
+        progress = min(episode / (ql.epsilon_decay_fraction * n_episodes), 1.0)
+        return ql.epsilon_start + progress * (ql.epsilon_end - ql.epsilon_start)
+
+    def update(self, s: int, a: int, reward: float, s_next: int, terminated: bool = False):
+        target = reward if terminated else reward + self.ql.gamma * self.q[s_next].max()
+        self.q[s, a] += self.ql.alpha * (target - self.q[s, a])
+
+    def train(self, env, n_episodes: int | None = None, seed: int = 0) -> list[float]:
+        """Train on env's episodes and return each episode's total reward (the learning curve)
+
+        The days trained on are the env's day_starts, so pass an env restricted to the training days
+        """
+        n_episodes = n_episodes or self.ql.episodes
+        rng = np.random.default_rng(seed)
+        returns = []
+        for episode in range(n_episodes):
+            obs, _ = env.reset(seed=seed if episode == 0 else None)
+            s = self.state(obs)
+            eps = self.epsilon(episode, n_episodes)
+            total, done = 0.0, False
+            while not done:
+                a = int(rng.integers(N_ACTIONS)) if rng.random() < eps else self.greedy_action(s)
+                obs, reward, terminated, truncated, _ = env.step(a)
+                s_next = self.state(obs)
+                self.update(s, a, reward, s_next, terminated)
+                s, total, done = s_next, total + reward, terminated or truncated
+            returns.append(total)
+        return returns
