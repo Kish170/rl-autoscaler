@@ -2,7 +2,7 @@
 
 All tunable settings live here as dataclasses, grouped by the part of the system they control:
     * ServiceConfig: request timing for one replica (prefill and decode-step formulas fitted to Vidur)
-    * SimConfig: endpoint simulation (decision interval, cold start, replica limits, batch capacity, SLO)
+    * SimConfig: endpoint simulation (decision interval, cold start, replica limits, per-replica memory budget, SLO)
     * RewardConfig: weights of the reward terms (replica cost, SLO penalty, churn penalty)
     * EnvConfig: episode length, with SimConfig and RewardConfig nested inside
 
@@ -51,19 +51,39 @@ class ServiceConfig:
 
 @dataclass
 class SimConfig:
+    """Endpoint simulation settings
+
+    How many requests one replica can run at once is limited the way a vLLM server limits it:
+        * max_running_requests: a hard cap on running requests (vLLM calls this max_num_seqs)
+        * kv_budget_tokens: GPU memory left for the KV cache after the model weights
+
+    Defaults describe Llama-3-8B in fp16 on one A100-80GB (the GPU Vidur profiled), giving about 467k tokens
+    """
     decision_interval_s: int = 30
     cold_start_s: int = 120
     min_replicas: int = 1
     max_replicas: int = 16
     initial_replicas: int = 4
-    batch_cap: int = 32
+    max_running_requests: int = 256 
+    gpu_total_memory_gib: float = 80.0
+    gpu_memory_utilization: float = 0.9 
+    model_params: float = 8.03e9
+    bytes_per_param: int = 2
+    kv_bytes_per_token: int = 2 * 32 * 8 * 128 * 2
     slo_ttft_s: float = 2.0
     service: ServiceConfig = field(default_factory=ServiceConfig)
+
+    @property
+    def kv_budget_tokens(self) -> int:
+        """Tokens of KV cache one replica can hold"""
+        usable_bytes = self.gpu_total_memory_gib * 2**30 * self.gpu_memory_utilization
+        weight_bytes = self.model_params * self.bytes_per_param
+        return int((usable_bytes - weight_bytes) // self.kv_bytes_per_token)
 
 
 @dataclass
 class RewardConfig:
-    """Reward = -(replica cost + SLO penalty + churn penalty), per decision interval.
+    """Reward = -(replica cost + SLO penalty + churn penalty), per decision interval
 
     Sweeping slo_weight produces the cost-vs-SLO trade-off curves.
     """

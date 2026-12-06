@@ -2,7 +2,7 @@
 
 Model:
     * Every request keeps its own arrival time and token counts from the trace
-    * Each warm replica has `batch_cap` slots (continuous batching)
+    * Each warm replica runs up to `max_running_requests` requests at once (continuous batching)
     * A router sends a new request to the warm replica with the fewest running requests
     * If every slot is busy, the request waits in one FIFO queue
     * When a request starts on a replica, its service time is fixed: prefill(own prompt) + (generated - 1) * decode_step(batch, context) using the replica's batch size and total context at that moment.
@@ -112,7 +112,7 @@ class EndpointSimulator:
         if not self.warm_replicas:
             return 1.0
         running = sum(self.replicas_to_requests[r] for r in self.warm_replicas)
-        return running / (len(self.warm_replicas) * self.cfg.batch_cap)
+        return running / (len(self.warm_replicas) * self.cfg.max_running_requests)
 
     @property
     def in_flight_per_replica(self) -> float:
@@ -140,7 +140,7 @@ class EndpointSimulator:
         return min(self.warm_replicas, key=self.replicas_to_requests.__getitem__)
 
     def _has_free_slot(self, rid: int) -> bool:
-        return self.replicas_to_requests[rid] < self.cfg.batch_cap
+        return self.replicas_to_requests[rid] < self.cfg.max_running_requests
 
     # scaling
 

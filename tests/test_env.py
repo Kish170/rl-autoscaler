@@ -54,10 +54,17 @@ def test_service_config_defaults_come_from_the_fitted_model():
     service = ServiceConfig()
     assert service.prefill_c1_s == SERVICE_MODEL["prefill"]["c1_s"]
     assert service.decode_c2_s == SERVICE_MODEL["decode"]["c2_s"]
-    assert (service.fit_max_batch, service.fit_max_context) == (256, 13312)
+    assert service.fit_max_batch == SimConfig().max_running_requests
+    assert service.fit_max_context == 13312
     # a 2,000-token prompt takes c0 + c1 * 2000 + c2 * 2000^2 seconds to prefill
     c = SERVICE_MODEL["prefill"]
     assert np.isclose(service.prefill_s(2000), c["c0_s"] + c["c1_s"] * 2000 + c["c2_s"] * 2000 ** 2)
+
+
+def test_kv_budget_matches_the_hand_calculation():
+    cfg = SimConfig()
+    assert cfg.kv_bytes_per_token == 128 * 1024
+    assert cfg.kv_budget_tokens == 467_295
 
 
 def test_lone_request_timing_is_exact():
@@ -73,7 +80,7 @@ def test_lone_request_timing_is_exact():
 
 
 def test_full_replica_makes_request_wait_until_a_slot_frees():
-    cfg = SimConfig(initial_replicas=1, batch_cap=1)
+    cfg = SimConfig(initial_replicas=1, max_running_requests=1)
     sim = EndpointSimulator(cfg, hand_trace([0.0, 0.1], [1000, 1000], [50, 50]), 0, 60)
     sim.run_interval()
     first_finish = sim.e2e[0]
@@ -84,7 +91,7 @@ def test_full_replica_makes_request_wait_until_a_slot_frees():
 def test_observation_reports_raw_signals_by_name():
     cfg = short_cfg(1)
     cfg.sim.initial_replicas = 1
-    cfg.sim.batch_cap = 1
+    cfg.sim.max_running_requests = 1
     # long replies keep the one slot busy for the whole interval, so requests 1 and 2 stay waiting
     ctx, gen = [1000, 1500, 2000], [100_000, 100_000, 100_000]
     env = AutoscalerEnv(hand_trace([1.0, 2.0, 3.0], ctx, gen), cfg)
