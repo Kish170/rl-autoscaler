@@ -34,6 +34,14 @@ class QLearningAgent:
                             2 if self.ql.use_weekend else 1)
         self.n_states = int(np.prod(self.state_shape))
         self.q = np.zeros((self.n_states, N_ACTIONS))
+        self.visits = np.zeros((self.n_states, N_ACTIONS), dtype=np.int64)
+
+    def reset(self):
+        pass
+
+    def act(self, obs) -> int:
+        """Greedy action index (0 remove, 1 hold, 2 add) for a raw observation"""
+        return self.greedy_action(self.state(obs))
 
     def state(self, obs) -> int:
         """Table row for a raw observation"""
@@ -47,8 +55,12 @@ class QLearningAgent:
         return int(np.ravel_multi_index((backlog, warm, time_bucket, warming, weekend), self.state_shape))
 
     def greedy_action(self, s: int) -> int:
-        """Best action in state s, preferring hold on ties (so unvisited states hold)"""
-        row = self.q[s]
+        """Best action tried in state s; hold when nothing was tried there or on ties"""
+        tried = self.visits[s] > 0
+        if not tried.any():
+            return HOLD
+        # untried actions keep their initial 0, which beats any learned (negative) value, so they are masked out
+        row = np.where(tried, self.q[s], -np.inf)
         return HOLD if row[HOLD] == row.max() else int(row.argmax())
 
     def epsilon(self, episode: int, n_episodes: int) -> float:
@@ -59,6 +71,20 @@ class QLearningAgent:
     def update(self, s: int, a: int, reward: float, s_next: int, terminated: bool = False):
         target = reward if terminated else reward + self.ql.gamma * self.q[s_next].max()
         self.q[s, a] += self.ql.alpha * (target - self.q[s, a])
+        self.visits[s, a] += 1
+
+    def save(self, path_stem):
+        """Write the table and visit counts to <path_stem>_q.npy and <path_stem>_visits.npy"""
+        np.save(f"{path_stem}_q.npy", self.q)
+        np.save(f"{path_stem}_visits.npy", self.visits)
+
+    def load(self, path_stem):
+        q = np.load(f"{path_stem}_q.npy")
+        visits = np.load(f"{path_stem}_visits.npy")
+        if q.shape != self.q.shape or visits.shape != self.visits.shape:
+            raise ValueError(f"saved table has shape {q.shape}, this agent expects {self.q.shape} "
+                             "(trained with a different max_replicas or use_weekend?)")
+        self.q, self.visits = q, visits
 
     def train(self, env, n_episodes: int | None = None, seed: int = 0) -> list[float]:
         """Train on env's episodes and return each episode's total reward (the learning curve)

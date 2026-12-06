@@ -2,6 +2,7 @@
 import math
 import numpy as np
 import pandas as pd
+import pytest
 from agents.qlearning import HOLD, QLearningAgent
 from autoscaler.config import EnvConfig, QLearningConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_SIN_TOD, OBS_WARM, OBS_WARMING, OBS_WEEKEND,
@@ -72,15 +73,54 @@ def test_update_matches_the_hand_calculation():
     assert np.isclose(agent.q[2, 0], -0.5)
 
 
-def test_greedy_prefers_hold_on_ties():
+def test_greedy_prefers_hold_on_ties_and_unvisited_states():
     agent = QLearningAgent(SimConfig())
+    agent.q[0] = [5.0, -1.0, 5.0]
+    assert agent.greedy_action(0) == HOLD  # nothing tried yet, whatever the table says
+    agent.visits[0] = 1
+    agent.q[0] = [-1.0, -1.0, -2.0]
     assert agent.greedy_action(0) == HOLD
-    agent.q[0] = [0.0, 0.0, -1.0]
-    assert agent.greedy_action(0) == HOLD
-    agent.q[0] = [0.0, -1.0, 0.0]
+    agent.q[0] = [-1.0, -2.0, -1.5]
     assert agent.greedy_action(0) == 0
     agent.q[0] = [-2.0, -1.0, -0.5]
     assert agent.greedy_action(0) == 2
+
+
+def test_greedy_ignores_untried_actions():
+    agent = QLearningAgent(SimConfig())
+    # only remove and hold were tried; add still has its initial 0, which would otherwise win
+    agent.visits[0] = [3, 4, 0]
+    agent.q[0] = [-2.0, -1.0, 0.0]
+    assert agent.greedy_action(0) == HOLD
+
+
+def test_act_uses_the_state_of_the_observation():
+    agent = QLearningAgent(SimConfig())
+    obs = make_obs(backlog_s=5.0, warm=3)
+    s = agent.state(obs)
+    agent.visits[s] = 1
+    agent.q[s] = [-3.0, -2.0, -1.0]
+    agent.reset()
+    assert agent.act(obs) == 2
+    assert agent.act(make_obs(backlog_s=0.0, warm=3)) == HOLD
+
+
+def test_update_counts_visits():
+    agent = QLearningAgent(SimConfig())
+    agent.update(4, 2, -1.0, 5)
+    agent.update(4, 2, -1.0, 5)
+    assert agent.visits[4].tolist() == [0, 0, 2]
+
+
+def test_save_and_load_round_trip(tmp_path):
+    agent = QLearningAgent(SimConfig())
+    agent.update(7, 0, -3.0, 8)
+    agent.save(tmp_path / "agent")
+    loaded = QLearningAgent(SimConfig())
+    loaded.load(tmp_path / "agent")
+    assert np.array_equal(loaded.q, agent.q) and np.array_equal(loaded.visits, agent.visits)
+    with pytest.raises(ValueError):
+        QLearningAgent(SimConfig(max_replicas=8)).load(tmp_path / "agent")
 
 
 def test_epsilon_decays_over_the_first_60_percent():
