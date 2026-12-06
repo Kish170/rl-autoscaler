@@ -9,13 +9,26 @@ All tunable settings live here as dataclasses, grouped by the part of the system
 Notes:
     * All modules read settings through EnvConfig
     * The ServiceConfig defaults come from service_model.json, written by scripts/fit_service_model.py, so fitted numbers are never copied by hand
+    * Measured settings such as the SLO threshold come from calibration.json, written by the calibration scripts
+    * Day split of the code trace: anything fitted to data uses TRAIN_DAYS, anything chosen by comparing results uses VALIDATION_DAY, and TEST_DAYS are used only for the final evaluation
 """
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import numpy as np
+from . import calibration
 
 SERVICE_MODEL = json.loads((Path(__file__).parent / "service_model.json").read_text())
+CALIBRATION = calibration.load()
+
+TRAIN_DAYS = (0, 1, 2, 3)
+VALIDATION_DAY = 4
+TEST_DAYS = (5, 6)
+
+
+def calibrated(section: str, key: str, default):
+    """A value measured by a calibration script, or `default` before that script has run"""
+    return CALIBRATION.get(section, {}).get(key, default)
 
 
 @dataclass
@@ -71,7 +84,7 @@ class SimConfig:
     model_params: float = 8.03e9
     bytes_per_param: int = 2
     kv_bytes_per_token: int = 2 * 32 * 8 * 128 * 2
-    slo_ttft_s: float = 2.0
+    slo_ttft_s: float = calibrated("slo", "slo_ttft_s", 2.0)
     service: ServiceConfig = field(default_factory=ServiceConfig)
 
     @property

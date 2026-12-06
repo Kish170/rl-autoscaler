@@ -1,0 +1,15 @@
+{
+  "slo": {
+    "slo_ttft_s": 1.52,
+    "multiplier": 2.0,
+    "p95_ttft_ample_s": 0.7598,
+    "replicas": 48,
+    "days": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "unavoidable_violation_share": 0.0
+  }
+}
