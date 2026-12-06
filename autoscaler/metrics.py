@@ -40,4 +40,5 @@ class EpisodeRecorder:
             "churn": self.churn,
             "worst_hour_violation_rate": float(hourly_rate.max()) if len(hourly_rate) else 0.0,
             "unserved_overdue": overdue,
+            "out_of_fit_range": sim.out_of_fit_range,
         }

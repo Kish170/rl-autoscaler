@@ -1,7 +1,8 @@
 {
   "fit_range": {
     "max_batch": 256,
-    "max_context": 13312
+    "max_context": 13312,
+    "max_kv_sum": 583424
   },
   "prefill": {
     "c0_s": 0.005007793179450706,

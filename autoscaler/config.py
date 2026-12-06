@@ -28,7 +28,7 @@ class ServiceConfig:
         K_sum = total context tokens across those requests (= B * average context)
         One decode step produces one token for every request in the batch.
 
-    Coefficients are least-squares fits to Vidur's A100 profiling data, valid for batches up to fit_max_batch and contexts up to fit_max_context
+    Coefficients are least-squares fits to Vidur's A100 profiling data, valid for batches up to fit_max_batch, prompt + reply up to fit_max_context and total decode-batch context up to fit_max_kv_sum
     time_scale multiplies every time (x0.75 / x1.25 for the robustness check)
     """
     prefill_c0_s: float = SERVICE_MODEL["prefill"]["c0_s"]
@@ -39,6 +39,7 @@ class ServiceConfig:
     decode_c2_s: float = SERVICE_MODEL["decode"]["c2_s"]
     fit_max_batch: int = SERVICE_MODEL["fit_range"]["max_batch"]
     fit_max_context: int = SERVICE_MODEL["fit_range"]["max_context"]
+    fit_max_kv_sum: int = SERVICE_MODEL["fit_range"]["max_kv_sum"]
     time_scale: float = 1.0
 
     def prefill_s(self, ctx):

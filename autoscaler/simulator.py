@@ -19,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 import heapq
 import math
+import warnings
 import numpy as np
 from .config import SimConfig
 from .trace import Trace
@@ -53,6 +54,8 @@ class EndpointSimulator:
         self.replicas_to_prefill_free_at: dict[int, float] = {}
         self.replicas_to_prefill_starts: dict[int, deque[float]] = {}
         self._kv_budget = cfg.kv_budget_tokens
+        self.out_of_fit_range = 0
+        self._count_out_of_fit_range(int(np.sum(self.ctx + self.gen > cfg.service.fit_max_context)))
         if self.n and max(self._tokens_list) > self._kv_budget:
             raise ValueError(f"a request needs {max(self._tokens_list):.0f} tokens but a replica's KV budget is {self._kv_budget}; "
                              "it could never be admitted and would block the queue")
@@ -241,12 +244,21 @@ class EndpointSimulator:
 
         batch = self.replicas_to_requests[rid] + 1
         replica_kv = self.replicas_to_kv_sum[rid] + self._kv_list[i]
+        if batch > self.cfg.service.fit_max_batch or replica_kv > self.cfg.service.fit_max_kv_sum:
+            self._count_out_of_fit_range(1)
         finish = first_token + self._decode_steps_list[i] * self.cfg.service.decode_step_s(batch, replica_kv)
         self.replicas_to_requests[rid] = batch
         self.replicas_to_kv_sum[rid] = replica_kv
         self.replicas_to_reserved_tokens[rid] += self._tokens_list[i]
         heapq.heappush(self.request_completions, (finish, rid, i))
         return first_token, finish
+
+    def _count_out_of_fit_range(self, n: int) -> None:
+        """Count timing-formula uses outside the range the formulas were fitted on, warning the first time"""
+        if n and not self.out_of_fit_range:
+            warnings.warn("a request, decode batch or batch context is outside the range the timing formulas were fitted on; "
+                          "its times are extrapolated (see EndpointSimulator.out_of_fit_range)")
+        self.out_of_fit_range += n
 
     def _record_latencies(self, i: int, first_token: float, finish: float, stats: IntervalStats) -> None:
         """Store request i's TTFT and end-to-end latency, and count it as started (and as a violation if TTFT > SLO, unless already charged while queued)"""

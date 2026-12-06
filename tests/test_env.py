@@ -75,6 +75,26 @@ def test_kv_budget_matches_the_hand_calculation():
     assert cfg.kv_budget_tokens == 467_295
 
 
+def test_replica_limits_keep_decode_batches_inside_the_fitted_range():
+    cfg = SimConfig()
+    assert cfg.kv_budget_tokens <= cfg.service.fit_max_kv_sum
+    assert cfg.max_running_requests <= cfg.service.fit_max_batch
+
+
+@pytest.mark.parametrize("limit, value, expected", [
+    ("fit_max_context", 2000, 2),   # both requests (2,005 tokens each) are counted when the episode loads
+    ("fit_max_batch", 1, 1),        # the second admission makes a batch of 2
+    ("fit_max_kv_sum", 3000, 1),    # the second admission brings the batch context to ~4,000 tokens
+])
+def test_timing_formula_use_outside_the_fitted_range_is_counted(limit, value, expected):
+    cfg = SimConfig(initial_replicas=1)
+    setattr(cfg.service, limit, value)
+    with pytest.warns(UserWarning, match="outside the range"):
+        sim = EndpointSimulator(cfg, hand_trace([0.0, 0.1], [2000, 2000], [5, 5]), 0, 60)
+        sim.run_interval()
+    assert sim.out_of_fit_range == expected
+
+
 def test_lone_request_timing_is_exact():
     cfg = SimConfig(initial_replicas=1)
     sim = EndpointSimulator(cfg, hand_trace([10.25], [2000], [21]), 0, 60)
@@ -101,7 +121,7 @@ def test_observation_reports_raw_signals_by_name():
     cfg.sim.initial_replicas = 1
     cfg.sim.max_running_requests = 1
     # long replies keep the one slot busy for the whole interval, so requests 1 and 2 stay waiting
-    ctx, gen = [1000, 1500, 2000], [100_000, 100_000, 100_000]
+    ctx, gen = [1000, 1500, 2000], [11_000, 11_000, 11_000]
     env = AutoscalerEnv(hand_trace([1.0, 2.0, 3.0], ctx, gen), cfg)
     env.reset(options={"start_s": 0})
     obs, *_ = env.step(1)
@@ -110,7 +130,7 @@ def test_observation_reports_raw_signals_by_name():
     assert obs.shape == (N_OBS,)
     assert obs[OBS_WAITING] == 2
     assert obs[OBS_BACKLOG] == 0.0
-    assert np.isclose(obs[OBS_KV_OCC], (1000 + 100_000) / cfg.sim.kv_budget_tokens)
+    assert np.isclose(obs[OBS_KV_OCC], (1000 + 11_000) / cfg.sim.kv_budget_tokens)
     assert obs[OBS_WARM] == 1 and obs[OBS_WARMING] == 0
     assert np.isclose(obs[OBS_REQ_RATE], 3 / 30)
     assert np.isclose(obs[OBS_TOK_RATE], (sum(ctx) + sum(gen)) / 30)
