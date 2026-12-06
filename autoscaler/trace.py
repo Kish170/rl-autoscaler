@@ -38,8 +38,10 @@ class Trace:
         return float(self.arrival_s[-1]) if len(self) else 0.0
 
     def day_starts(self) -> list[int]:
-        """Start time (s) of every full day in the trace"""
-        return [d * DAY_S for d in range(int(self.duration_s // DAY_S))]
+        """Start time (s) of every day the trace covers"""
+        if not len(self):
+            return []
+        return [d * DAY_S for d in range(int(self.arrival_s[-1] // DAY_S) + 1)]
 
     def window(self, t0: float, t1: float) -> tuple[int, int]:
         """Index range of requests arriving in [t0, t1)"""
@@ -61,6 +63,8 @@ class Trace:
         requests shifted by up to 1 s. Use when the trace is too light (or heavy)
         for the replica budget.
         """
+        if not len(self):
+            return self
         rng = np.random.default_rng(seed)
         whole, frac = int(factor), factor - int(factor)
         parts = [np.arange(len(self))] * whole
@@ -71,6 +75,8 @@ class Trace:
         if whole >= 1:
             jitter[len(self):] = rng.random(len(idx) - len(self))
         t = self.arrival_s[idx] + jitter
+        inside = t <= self.arrival_s[-1]
+        t, idx = t[inside], idx[inside]
         order = np.argsort(t, kind="stable")
         return Trace(self.start, t[order], self.context_tokens[idx][order], self.generated_tokens[idx][order])
 

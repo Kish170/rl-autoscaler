@@ -25,6 +25,14 @@ def hand_trace(arrivals, ctx, gen) -> Trace:
     return Trace(START, np.asarray(arrivals, float), np.asarray(ctx), np.asarray(gen))
 
 
+def small_kv_cfg(replicas: int) -> SimConfig:
+    """Replicas whose KV budget holds exactly 3,000 tokens, so admission limits are easy to hit by hand"""
+    cfg = SimConfig(initial_replicas=replicas, gpu_total_memory_gib=3000 / 2**30, gpu_memory_utilization=1.0,
+                    model_params=0, kv_bytes_per_token=1)
+    assert cfg.kv_budget_tokens == 3000
+    return cfg
+
+
 def short_cfg(hours: float = 2) -> EnvConfig:
     cfg = EnvConfig()
     cfg.episode_s = int(hours * 3600)
@@ -67,6 +75,26 @@ def test_kv_budget_matches_the_hand_calculation():
     assert cfg.kv_budget_tokens == 467_295
 
 
+def test_replica_limits_keep_decode_batches_inside_the_fitted_range():
+    cfg = SimConfig()
+    assert cfg.kv_budget_tokens <= cfg.service.fit_max_kv_sum
+    assert cfg.max_running_requests <= cfg.service.fit_max_batch
+
+
+@pytest.mark.parametrize("limit, value, expected", [
+    ("fit_max_context", 2000, 2),   # both requests (2,005 tokens each) are counted when the episode loads
+    ("fit_max_batch", 1, 1),        # the second admission makes a batch of 2
+    ("fit_max_kv_sum", 3000, 1),    # the second admission brings the batch context to ~4,000 tokens
+])
+def test_timing_formula_use_outside_the_fitted_range_is_counted(limit, value, expected):
+    cfg = SimConfig(initial_replicas=1)
+    setattr(cfg.service, limit, value)
+    with pytest.warns(UserWarning, match="outside the range"):
+        sim = EndpointSimulator(cfg, hand_trace([0.0, 0.1], [2000, 2000], [5, 5]), 0, 60)
+        sim.run_interval()
+    assert sim.out_of_fit_range == expected
+
+
 def test_lone_request_timing_is_exact():
     cfg = SimConfig(initial_replicas=1)
     sim = EndpointSimulator(cfg, hand_trace([10.25], [2000], [21]), 0, 60)
@@ -93,7 +121,7 @@ def test_observation_reports_raw_signals_by_name():
     cfg.sim.initial_replicas = 1
     cfg.sim.max_running_requests = 1
     # long replies keep the one slot busy for the whole interval, so requests 1 and 2 stay waiting
-    ctx, gen = [1000, 1500, 2000], [100_000, 100_000, 100_000]
+    ctx, gen = [1000, 1500, 2000], [11_000, 11_000, 11_000]
     env = AutoscalerEnv(hand_trace([1.0, 2.0, 3.0], ctx, gen), cfg)
     env.reset(options={"start_s": 0})
     obs, *_ = env.step(1)
@@ -102,7 +130,7 @@ def test_observation_reports_raw_signals_by_name():
     assert obs.shape == (N_OBS,)
     assert obs[OBS_WAITING] == 2
     assert obs[OBS_BACKLOG] == 0.0
-    assert obs[OBS_KV_OCC] == 1.0
+    assert np.isclose(obs[OBS_KV_OCC], (1000 + 11_000) / cfg.sim.kv_budget_tokens)
     assert obs[OBS_WARM] == 1 and obs[OBS_WARMING] == 0
     assert np.isclose(obs[OBS_REQ_RATE], 3 / 30)
     assert np.isclose(obs[OBS_TOK_RATE], (sum(ctx) + sum(gen)) / 30)
@@ -128,6 +156,109 @@ def test_initial_replicas_outside_the_budget_are_rejected():
         EndpointSimulator(SimConfig(initial_replicas=1, min_replicas=2), trace, 0, 60)
 
 
+def test_prefills_on_one_replica_run_one_after_another():
+    cfg = SimConfig(initial_replicas=1)
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 0.01], [2000, 2000], [5, 5]), 0, 60)
+    sim.run_interval()
+    prefill = float(cfg.service.prefill_s(2000))
+    assert np.isclose(sim.ttft[0], prefill)
+    assert np.isclose(sim.ttft[1], 2 * prefill - 0.01)
+
+
+def test_router_picks_the_replica_whose_prefill_line_clears_soonest():
+    cfg = SimConfig(initial_replicas=2)
+    # A's long prefill occupies replica 0 and B takes replica 1, so C should queue behind the shorter B
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 0.01, 0.02], [8000, 1000, 1000], [5, 5, 5]), 0, 60)
+    sim.run_interval()
+    prefill_b = float(cfg.service.prefill_s(1000))
+    assert np.isclose(sim.ttft[1], prefill_b)
+    assert np.isclose(sim.ttft[2], (0.01 + prefill_b - 0.02) + prefill_b)
+
+
+def test_request_that_does_not_fit_the_kv_budget_waits_in_the_global_queue():
+    cfg = small_kv_cfg(replicas=1)
+    # A holds 2,500 of the 3,000 tokens, so B (1,010) must wait for A to finish
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 0.1], [2000, 1000], [500, 10]), 0, 60)
+    sim.run_interval()
+    assert np.isclose(sim.ttft[1], (sim.e2e[0] - 0.1) + float(cfg.service.prefill_s(1000)))
+
+
+def test_router_breaks_ties_between_clear_lines_by_fewer_requests():
+    cfg = SimConfig(initial_replicas=2)
+    # by t = 5 s both prefill lines are clear, but A is still decoding on replica 0
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 5.0], [1000, 1000], [10_000, 5]), 0, 60)
+    sim.run_interval()
+    assert sim.replicas_to_requests == {0: 1, 1: 0}
+
+
+def test_draining_replica_finishes_its_prefill_line_before_it_is_deleted():
+    cfg = SimConfig(initial_replicas=1, min_replicas=0, decision_interval_s=1)
+    sim = EndpointSimulator(cfg, hand_trace([0.5, 0.5], [8000, 8000], [5, 5]), 0, 60)
+    sim.run_interval()  # at t = 1 s request 1 is still waiting in the prefill line
+    sim.scale(-1)
+    assert sim.total_warm == 0 and sim.waiting == 1
+    for _ in range(5):
+        sim.run_interval()
+    assert not np.isnan(sim.ttft).any()
+    assert sim.replicas_to_requests == {}
+
+
+def test_request_larger_than_the_kv_budget_is_rejected_up_front():
+    cfg = small_kv_cfg(replicas=1)
+    with pytest.raises(ValueError, match="KV budget"):
+        EndpointSimulator(cfg, hand_trace([0.0], [4000], [5]), 0, 60)
+
+
+def test_queued_request_goes_to_any_replica_with_room_once_the_head_moves():
+    cfg = small_kv_cfg(replicas=2)
+    # X and Y leave 300 tokens free on each replica: A fits nowhere, and B (fits replica 0) queues behind A.
+    # When Y finishes, A should take replica 1 and B replica 0's clear line, rather than queue behind A
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 0.01, 0.05, 0.06], [2600, 2690, 1990, 240], [100, 10, 10, 10]), 0, 60)
+    sim.run_interval()
+    y_finish = 0.01 + sim.e2e[1]
+    assert np.isclose(sim.ttft[2], (y_finish - 0.05) + float(cfg.service.prefill_s(1990)))
+    assert np.isclose(sim.ttft[3], (y_finish - 0.06) + float(cfg.service.prefill_s(240)))
+
+
+def test_signals_count_requests_waiting_in_prefill_lines():
+    cfg = SimConfig(initial_replicas=1, decision_interval_s=1)
+    sim = EndpointSimulator(cfg, hand_trace([0.9, 0.9, 0.9], [8000, 8000, 8000], [5, 5, 5]), 0, 60)
+    sim.run_interval()  # at t = 1 s request 0 is prefilling and requests 1-2 wait in the line
+    prefill = float(cfg.service.prefill_s(8000))
+    assert sim.waiting == 2
+    assert np.isclose(sim.prefill_backlog_s, 0.9 + 3 * prefill - 1.0)
+    assert np.isclose(sim.kv_occupancy, 3 * 8005 / cfg.kv_budget_tokens)
+    assert sim.in_flight_per_replica == 3
+
+
+def test_interval_charges_add_up_to_the_episode_violation_count():
+    cfg = SimConfig(initial_replicas=1)
+    # one replica at 150 requests/s is badly overloaded, so requests are charged both at admission and while queued
+    sim = EndpointSimulator(cfg, random_trace(hours=1, rate=150), 0, 3600)
+    charged = 0
+    while not sim.done:
+        charged += sim.run_interval().slo_violations
+    started = sim.ttft[~np.isnan(sim.ttft)]
+    assert charged == int(np.sum(started > cfg.slo_ttft_s)) + sim.overdue_waiting()
+
+
+def test_queued_request_is_charged_once_when_it_becomes_late():
+    cfg = SimConfig(initial_replicas=1, max_running_requests=1)
+    # A holds the only slot for ~53 s, so B queues, becomes late within seconds, and is admitted only after A finishes
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 1.0], [1000, 1000], [5_000, 5]), 0, 90)
+    assert [sim.run_interval().slo_violations for _ in range(3)] == [1, 0, 0]
+    assert sim.ttft[1] > cfg.slo_ttft_s
+
+
+def test_request_never_admitted_is_still_charged_once():
+    cfg = SimConfig(initial_replicas=1, max_running_requests=1)
+    # A decodes for longer than the episode, so B is never admitted
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 1.0], [1000, 1000], [12_000, 5]), 0, 60)
+    first, second = sim.run_interval(), sim.run_interval()
+    assert (first.slo_violations, second.slo_violations) == (1, 0) and np.isnan(sim.ttft[1])
+    assert sim.overdue_waiting() == 1
+
+
 def test_more_replicas_means_fewer_violations():
     trace = random_trace(rate=150)
 
@@ -148,12 +279,17 @@ def test_cold_start_delays_capacity():
     cfg = short_cfg()
     env = AutoscalerEnv(random_trace(), cfg)
     env.reset(options={"start_s": 0})
-    warm_before = env.sim.warm
+    warm_before = env.sim.total_warm
     env.step(2)
-    assert env.sim.warm == warm_before and len(env.sim.warming_replicas) == 1
+    assert env.sim.total_warm == warm_before and len(env.sim.warming_replicas) == 1
     for _ in range(int(np.ceil(cfg.sim.cold_start_s / cfg.sim.decision_interval_s))):
         env.step(1)
-    assert env.sim.warm == warm_before + 1
+    assert env.sim.total_warm == warm_before + 1
+
+
+def test_seven_day_trace_has_seven_day_starts_even_when_scaled():
+    trace = hand_trace(np.linspace(10.0, 7 * DAY_S - 0.1, 1000), np.full(1000, 500), np.full(1000, 5))
+    assert trace.day_starts() == trace.scaled(2.0).day_starts() == [d * DAY_S for d in range(7)]
 
 
 def test_trace_scaling_changes_volume():

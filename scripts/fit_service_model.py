@@ -13,7 +13,8 @@ Usage: python scripts/fit_service_model.py [--max-batch N] [--max-context N]
 Notes:
     * Reads the Vidur CSVs from data/raw/vidur/ (fetched by download_traces.py)
     * Writes the coefficients, the fitted range and the fit errors to autoscaler/service_model.json, which config.py loads as the ServiceConfig defaults
-    * Default range: batches up to 256 (the per-replica cap on running requests) and contexts up to 13,312 tokens (the largest prompt + reply) both lie inside Vidur's profiled range
+    * Default range: batches up to 256 (the per-replica cap on running requests) and contexts up to 13,312 tokens (the largest prompt + reply)
+    * Vidur profiled large decode batches only with short contexts, so the decode formula's real limit is the total context in a batch
 """
 import argparse
 import json
@@ -85,7 +86,7 @@ def main():
     decode_coef, decode_err = fit(decode_X, decode_y)
 
     service_model = {
-        "fit_range": {"max_batch": args.max_batch, "max_context": args.max_context},
+        "fit_range": {"max_batch": args.max_batch, "max_context": args.max_context, "max_kv_sum": int(K_sum.max())},
         "prefill": {
             "c0_s": prefill_coef[0], "c1_s": prefill_coef[1], "c2_s": prefill_coef[2],
             "points": len(ctx), "median_rel_err": np.median(prefill_err), "max_rel_err": prefill_err.max(),

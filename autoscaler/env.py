@@ -64,25 +64,25 @@ class AutoscalerEnv(gym.Env):
 
     def _obs(self) -> np.ndarray:
         sim = self.sim
-        angle = 2 * math.pi * self.trace.second_of_day(sim.t) / DAY_S
+        angle = 2 * math.pi * self.trace.second_of_day(sim.now_s) / DAY_S
         obs = np.zeros(N_OBS, dtype=np.float32)
         obs[OBS_WAITING] = sim.waiting
         obs[OBS_BACKLOG] = sim.prefill_backlog_s
         obs[OBS_KV_OCC] = sim.kv_occupancy
-        obs[OBS_WARM] = sim.warm
+        obs[OBS_WARM] = sim.total_warm
         obs[OBS_WARMING] = len(sim.warming_replicas)
         obs[OBS_REQ_RATE], obs[OBS_TOK_RATE] = self._last_rates
         obs[OBS_SIN_TOD] = math.sin(angle)
         obs[OBS_COS_TOD] = math.cos(angle)
-        obs[OBS_WEEKEND] = float(self.trace.is_weekend(sim.t))
+        obs[OBS_WEEKEND] = float(self.trace.is_weekend(sim.now_s))
         return obs
 
     def _info(self, applied: int = 0, stats=None) -> dict:
         sim = self.sim
         info = {
-            "t": sim.t,
+            "now_s": sim.now_s,
             "replicas": sim.total_replicas,
-            "warm": sim.warm,
+            "warm": sim.total_warm,
             "waiting": sim.waiting,
             "kv_occupancy": sim.kv_occupancy,
             "applied_delta": applied,
