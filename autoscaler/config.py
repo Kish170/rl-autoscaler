@@ -98,3 +98,18 @@ class EnvConfig:
     episode_s: int = 24 * 3600
     sim: SimConfig = field(default_factory=SimConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
+
+
+@dataclass
+class PPOConfig:
+    """PPO settings (stable-baselines3)
+
+    Each update collects n_steps from each of n_envs workers, so one rollout is n_steps * n_envs decisions
+    """
+    gamma: float = 0.99
+    learning_rate: float = 3e-4
+    n_steps: int = 512
+    batch_size: int = 256
+    n_epochs: int = 10
+    n_envs: int = 8
+    total_timesteps: int = 300_000
