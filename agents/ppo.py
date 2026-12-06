@@ -12,7 +12,7 @@ Notes:
 """
 import numpy as np
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMonitor, VecNormalize
 from autoscaler.config import EnvConfig, PPOConfig
 from autoscaler.env import AutoscalerEnv
 from autoscaler.trace import load_trace
@@ -29,10 +29,13 @@ def make_env_fn(trace_path: str, cfg: EnvConfig, days: list[int], seed: int):
 
 
 def make_vec_env(trace_path: str, cfg: EnvConfig, days: list[int], n_envs: int, seed: int,
-                 gamma: float, subprocess: bool = True) -> VecNormalize:
-    """n_envs envs on the given days, wrapped in VecNormalize for training"""
+                 gamma: float, subprocess: bool = True, monitor_path: str | None = None) -> VecNormalize:
+    """n_envs envs on the given days, wrapped in VecNormalize for training
+
+    monitor_path, if given, receives every episode's raw (unnormalized) return as CSV
+    """
     fns = [make_env_fn(trace_path, cfg, days, seed + i) for i in range(n_envs)]
-    venv = SubprocVecEnv(fns) if subprocess else DummyVecEnv(fns)
+    venv = VecMonitor(SubprocVecEnv(fns) if subprocess else DummyVecEnv(fns), filename=monitor_path)
     return VecNormalize(venv, norm_obs=True, norm_reward=True, gamma=gamma)
 
 
