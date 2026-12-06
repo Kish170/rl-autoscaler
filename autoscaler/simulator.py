@@ -11,6 +11,8 @@ Model:
     * End-to-end latency = finish - arrival
     * A replica added by the autoscaler serves only after `cold_start_s`; it costs money while warming
     * A removed replica stops taking requests and lets its running ones finish (it is no longer charged)
+    * A request violates the SLO if its TTFT exceeds `slo_ttft_s`; each violation is charged once, in the decision interval where it becomes known
+    * Uses of the timing formulas outside the range they were fitted on are counted in `out_of_fit_range`
 
 Notes:
     * Time jumps from one event to the next (arrival, finish, replica ready, or the end of the decision interval), so all times are exact; nothing is rounded
