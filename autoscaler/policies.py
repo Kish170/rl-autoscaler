@@ -53,10 +53,10 @@ class HPAPolicy:
     def _metric(self, sim: EndpointSimulator) -> float:
         if self.metric == "utilization":
             return sim.kv_occupancy
-        return sim.waiting / max(sim.warm, 1)
+        return sim.waiting / max(sim.total_warm, 1)
 
     def act(self, sim: EndpointSimulator) -> int:
-        current = max(sim.warm, 1)
+        current = max(sim.total_warm, 1)
         ratio = self._metric(sim) / self.target
         desired = current if abs(ratio - 1.0) <= self.tolerance else math.ceil(current * ratio)
         desired = max(desired, sim.cfg.min_replicas)

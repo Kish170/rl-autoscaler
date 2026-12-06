@@ -2,11 +2,13 @@
 
 Model:
     * Every request keeps its own arrival time and token counts from the trace
-    * Each warm replica runs up to `max_running_requests` requests at once (continuous batching)
-    * A router sends a new request to the warm replica with the fewest running requests
-    * If every slot is busy, the request waits in one FIFO queue
-    * When a request starts on a replica, its service time is fixed: prefill(own prompt) + (generated - 1) * decode_step(batch, context) using the replica's batch size and total context at that moment.
-    * TTFT = queue wait + prefill.  End-to-end latency = finish - arrival
+    * A replica admits a request only if it holds fewer than `max_running_requests` admitted requests and the request's prompt + reply fits in its KV token budget
+    * A router sends a new request to the warm replica with room whose prefill line clears soonest. If no replica has room, the request waits in one central FIFO queue
+    * Whenever capacity frees up, the queue head is sent to the best replica with room until the head fits nowhere
+    * Each replica runs prefills one at a time
+    * Decode starts at prefill end and its length is fixed
+    * TTFT = queue wait + prefill-line wait + prefill
+    * End-to-end latency = finish - arrival
     * A replica added by the autoscaler serves only after `cold_start_s`; it costs money while warming
     * A removed replica stops taking requests and lets its running ones finish (it is no longer charged)
 
@@ -33,21 +35,29 @@ class IntervalStats:
 
 
 class EndpointSimulator:
+
     def __init__(self, cfg: SimConfig, trace: Trace, start_s: float, length_s: float):
         self.cfg = cfg
-        self.t = float(start_s)
-        self.end_t = float(start_s + length_s)
-        self._load_requests(trace, start_s, self.end_t)
+        self.now_s = float(start_s)
+        self.episode_end_s = float(start_s + length_s)
+        self._load_requests(trace, start_s, self.episode_end_s)
 
         # replica state
         self.replicas_to_requests: dict[int, int] = {}
         self.replicas_to_kv_sum: dict[int, float] = {}
+        self.replicas_to_reserved_tokens: dict[int, float] = {}
+        self.replicas_to_prefill_free_at: dict[int, float] = {}
+        self.replicas_to_prefill_starts: dict[int, deque[float]] = {}
+        self._kv_budget = cfg.kv_budget_tokens
+        if self.n and max(self._tokens_list) > self._kv_budget:
+            raise ValueError(f"a request needs {max(self._tokens_list):.0f} tokens but a replica's KV budget is {self._kv_budget}; "
+                             "it could never be admitted and would block the queue")
         self.warm_replicas: list[int] = []
         self.warming_replicas: deque[tuple[float, int]] = deque()  # (ready time, replica id)
         self._next_id = 0
 
         # requests in flight
-        self.request_completions: list[tuple[float, int, float]] = []  # heap of (finish time, replica id, kv)
+        self.request_completions: list[tuple[float, int, int]] = []  # heap of (finish time, replica id, request index)
         self.request_queue: deque[int] = deque()
 
         if not cfg.min_replicas <= cfg.initial_replicas <= cfg.max_replicas:
@@ -67,29 +77,29 @@ class EndpointSimulator:
         self.kv = self.ctx + self.gen / 2.0  # average context a request holds while decoding
 
         # Python lists for the per-request event loop (much faster than indexing NumPy arrays one item at a time)
-        self._arr_l = self.arrival.tolist()
-        self._pre_l = self.prefill.tolist()
-        self._kv_l = self.kv.tolist()
-        self._steps_l = np.maximum(self.gen - 1, 0).tolist()
-        self._tok_l = (self.ctx + self.gen).tolist()
-        self._ttft_l = [math.nan] * self.n
-        self._e2e_l = [math.nan] * self.n
+        self._arrival_list = self.arrival.tolist()
+        self._prefill_list = self.prefill.tolist()
+        self._kv_list = self.kv.tolist()
+        self._decode_steps_list = np.maximum(self.gen - 1, 0).tolist()
+        self._tokens_list = (self.ctx + self.gen).tolist()
+        self._ttft_list = [math.nan] * self.n
+        self._e2e_list = [math.nan] * self.n
         self.next_i = 0
 
     @property
     def ttft(self) -> np.ndarray:
-        return np.asarray(self._ttft_l)
+        return np.asarray(self._ttft_list)
 
     @property
     def e2e(self) -> np.ndarray:
-        return np.asarray(self._e2e_l)
+        return np.asarray(self._e2e_list)
 
     @property
     def done(self) -> bool:
-        return self.t >= self.end_t
+        return self.now_s >= self.episode_end_s
 
     @property
-    def warm(self) -> int:
+    def total_warm(self) -> int:
         return len(self.warm_replicas)
 
     @property
@@ -98,27 +108,36 @@ class EndpointSimulator:
 
     @property
     def waiting(self) -> int:
-        """Requests that have not started prefill (the global queue)"""
-        return len(self.request_queue)
+        """Requests that have not started prefill: the global queue plus every replica's prefill line"""
+        return len(self.request_queue) + sum(self._waiting_in_line(r) for r in self.replicas_to_prefill_starts)
 
     @property
     def prefill_backlog_s(self) -> float:
-        """Mean seconds until each warm replica can start a new prefill (0 while prefills are not queued per replica)"""
-        return 0.0
+        """Mean over warm replicas of the seconds until the replica's prefill line clears"""
+        if not self.warm_replicas:
+            return 0.0
+        return sum(max(self.replicas_to_prefill_free_at[r] - self.now_s, 0.0) for r in self.warm_replicas) / self.total_warm
 
     @property
     def kv_occupancy(self) -> float:
-        """Share of warm replicas' capacity in use (batch slots for now); 1.0 when nothing is warm"""
+        """Share of warm replicas' KV token budget reserved by admitted requests. 1.0 when nothing is warm"""
         if not self.warm_replicas:
             return 1.0
-        running = sum(self.replicas_to_requests[r] for r in self.warm_replicas)
-        return running / (len(self.warm_replicas) * self.cfg.max_running_requests)
+        reserved = sum(self.replicas_to_reserved_tokens[r] for r in self.warm_replicas)
+        return reserved / (self.total_warm * self._kv_budget)
 
     @property
     def in_flight_per_replica(self) -> float:
-        """Running plus waiting requests per warm replica"""
-        running = sum(self.replicas_to_requests[r] for r in self.warm_replicas)
-        return (running + self.waiting) / max(self.warm, 1)
+        """Admitted requests (waiting in a prefill line, prefilling or decoding) plus the global queue, per warm replica"""
+        admitted = sum(self.replicas_to_requests[r] for r in self.warm_replicas)
+        return (admitted + len(self.request_queue)) / max(self.total_warm, 1)
+
+    def _waiting_in_line(self, rid: int) -> int:
+        """Requests in replica rid's prefill line whose prefill has not started by now"""
+        starts = self.replicas_to_prefill_starts[rid]
+        while starts and starts[0] <= self.now_s:
+            starts.popleft()
+        return len(starts)
 
     # replica helpers
 
@@ -128,19 +147,25 @@ class EndpointSimulator:
         self._next_id += 1
         self.replicas_to_requests[rid] = 0
         self.replicas_to_kv_sum[rid] = 0.0
+        self.replicas_to_reserved_tokens[rid] = 0.0
+        self.replicas_to_prefill_free_at[rid] = self.now_s
+        self.replicas_to_prefill_starts[rid] = deque()
         if warm:
             self.warm_replicas.append(rid)
         else:
-            self.warming_replicas.append((self.t + self.cfg.cold_start_s, rid))
+            self.warming_replicas.append((self.now_s + self.cfg.cold_start_s, rid))
 
     def _delete_replica(self, rid: int) -> None:
-        del self.replicas_to_requests[rid], self.replicas_to_kv_sum[rid]
+        del self.replicas_to_requests[rid], self.replicas_to_kv_sum[rid], self.replicas_to_reserved_tokens[rid]
+        del self.replicas_to_prefill_free_at[rid], self.replicas_to_prefill_starts[rid]
 
     def _least_busy_warm_replica(self) -> int:
         return min(self.warm_replicas, key=self.replicas_to_requests.__getitem__)
 
-    def _has_free_slot(self, rid: int) -> bool:
-        return self.replicas_to_requests[rid] < self.cfg.max_running_requests
+    def _has_room(self, rid: int, i: int) -> bool:
+        """True if replica rid can admit request i: under the request cap, and its prompt + reply fits in the KV budget"""
+        return (self.replicas_to_requests[rid] < self.cfg.max_running_requests
+                and self.replicas_to_reserved_tokens[rid] + self._tokens_list[i] <= self._kv_budget)
 
     # scaling
 
@@ -167,42 +192,57 @@ class EndpointSimulator:
 
     # starting requests
 
-    def _route(self, i: int, t: float, stats: IntervalStats) -> None:
-        """Send request i to the least-busy warm replica if it has a free slot, otherwise queue it"""
-        if self.warm_replicas:
-            rid = self._least_busy_warm_replica()
-            if self._has_free_slot(rid):
-                self._start(i, rid, t, stats)
-                return
-        self.request_queue.append(i)
+    def _best_replica(self, i: int, t: float) -> int | None:
+        """The warm replica with room for request i whose prefill line clears soonest, or None if none has room"""
+        with_room = [r for r in self.warm_replicas if self._has_room(r, i)]
+        if not with_room:
+            return None
+        return min(with_room, key=lambda r: (max(self.replicas_to_prefill_free_at[r], t), self.replicas_to_requests[r]))
 
-    def _fill_from_queue(self, rid: int, t: float, stats: IntervalStats) -> None:
-        """Start waiting requests on replica rid until it has no free slot or the queue is empty"""
-        while self.request_queue and self._has_free_slot(rid):
+    def _route(self, i: int, t: float, stats: IntervalStats) -> None:
+        """Send a newly arrived request i to the best replica with room, otherwise queue it"""
+        rid = self._best_replica(i, t)
+        if rid is None:
+            self.request_queue.append(i)
+        else:
+            self._start(i, rid, t, stats)
+
+    def _dispatch_from_queue(self, t: float, stats: IntervalStats) -> None:
+        """Send queued requests, in FIFO order, to the best replica with room, until the head fits nowhere or the queue is empty"""
+        while self.request_queue:
+            rid = self._best_replica(self.request_queue[0], t)
+            if rid is None:
+                return
             self._start(self.request_queue.popleft(), rid, t, stats)
 
     def _start(self, i: int, rid: int, t: float, stats: IntervalStats) -> None:
-        """Start request i on replica rid at time t"""
-        finish = self._occupy_replica(i, rid, t)
-        self._record_latencies(i, t, finish, stats)
+        """Admit request i to replica rid at time t"""
+        first_token, finish = self._occupy_replica(i, rid, t)
+        self._record_latencies(i, first_token, finish, stats)
 
-    def _occupy_replica(self, i: int, rid: int, t: float) -> float:
-        """Add request i to replica rid's batch, schedule when it finishes, and return that finish time"""
-        kv = self._kv_l[i]
+    def _occupy_replica(self, i: int, rid: int, t: float) -> tuple[float, float]:
+        """Put request i in replica rid's prefill line and batch. Return when its first token and its last token are produced"""
+        prefill_start = max(t, self.replicas_to_prefill_free_at[rid])
+        first_token = prefill_start + self._prefill_list[i]
+        self.replicas_to_prefill_free_at[rid] = first_token
+        if prefill_start > t:
+            self.replicas_to_prefill_starts[rid].append(prefill_start)
+
         batch = self.replicas_to_requests[rid] + 1
-        replica_kv = self.replicas_to_kv_sum[rid] + kv
-        finish = t + self._pre_l[i] + self._steps_l[i] * self.cfg.service.decode_step_s(batch, replica_kv)
+        replica_kv = self.replicas_to_kv_sum[rid] + self._kv_list[i]
+        finish = first_token + self._decode_steps_list[i] * self.cfg.service.decode_step_s(batch, replica_kv)
         self.replicas_to_requests[rid] = batch
         self.replicas_to_kv_sum[rid] = replica_kv
-        heapq.heappush(self.request_completions, (finish, rid, kv))
-        return finish
+        self.replicas_to_reserved_tokens[rid] += self._tokens_list[i]
+        heapq.heappush(self.request_completions, (finish, rid, i))
+        return first_token, finish
 
-    def _record_latencies(self, i: int, t: float, finish: float, stats: IntervalStats) -> None:
+    def _record_latencies(self, i: int, first_token: float, finish: float, stats: IntervalStats) -> None:
         """Store request i's TTFT and end-to-end latency, and count it as started (and as a violation if TTFT > SLO)"""
-        arrival = self._arr_l[i]
-        ttft = (t - arrival) + self._pre_l[i]
-        self._ttft_l[i] = ttft
-        self._e2e_l[i] = finish - arrival
+        arrival = self._arrival_list[i]
+        ttft = first_token - arrival
+        self._ttft_list[i] = ttft
+        self._e2e_list[i] = finish - arrival
         stats.started += 1
         if ttft > self.cfg.slo_ttft_s:
             stats.slo_violations += 1
@@ -212,12 +252,12 @@ class EndpointSimulator:
     def run_interval(self) -> IntervalStats:
         """Process every event up to the end of this decision interval, in time order"""
         stats = IntervalStats()
-        t_end = min(self.t + self.cfg.decision_interval_s, self.end_t)
-        stats.replica_seconds = self.total_replicas * (t_end - self.t)
+        t_end = min(self.now_s + self.cfg.decision_interval_s, self.episode_end_s)
+        stats.replica_seconds = self.total_replicas * (t_end - self.now_s)
         inf = math.inf
 
         while True:
-            t_arrival = self._arr_l[self.next_i] if self.next_i < self.n else inf
+            t_arrival = self._arrival_list[self.next_i] if self.next_i < self.n else inf
             t_finish = self.request_completions[0][0] if self.request_completions else inf
             t_ready = self.warming_replicas[0][0] if self.warming_replicas else inf
 
@@ -234,31 +274,32 @@ class EndpointSimulator:
                     break
                 self._handle_arrival(t_arrival, stats)
 
-        self.t = t_end
+        self.now_s = t_end
         return stats
 
     def _handle_finish(self, t: float, stats: IntervalStats) -> None:
-        """A running request finishes: free its slot and KV memory, then refill or retire its replica"""
-        _, rid, kv = heapq.heappop(self.request_completions)
+        """A running request finishes: free its slot and KV tokens, then delete its replica if it was draining and is now empty, or dispatch the queue"""
+        _, rid, i = heapq.heappop(self.request_completions)
         self.replicas_to_requests[rid] -= 1
-        self.replicas_to_kv_sum[rid] -= kv
+        self.replicas_to_kv_sum[rid] -= self._kv_list[i]
+        self.replicas_to_reserved_tokens[rid] -= self._tokens_list[i]
         if self.replicas_to_requests[rid] == 0 and rid not in self.warm_replicas:
-            self._delete_replica(rid)  # a drained replica is gone
+            self._delete_replica(rid)
         elif self.request_queue and rid in self.warm_replicas:
-            self._fill_from_queue(rid, t, stats)
+            self._dispatch_from_queue(t, stats)
 
     def _handle_replica_ready(self, t: float, stats: IntervalStats) -> None:
-        """A replica finishes its cold start: it becomes warm and takes waiting requests"""
+        """A replica finishes its cold start: it becomes warm and the queue is dispatched"""
         _, rid = self.warming_replicas.popleft()
         self.warm_replicas.append(rid)
-        self._fill_from_queue(rid, t, stats)
+        self._dispatch_from_queue(t, stats)
 
     def _handle_arrival(self, t: float, stats: IntervalStats) -> None:
         """A request arrives: count it, then route it, or queue it behind earlier arrivals (FIFO)"""
         i = self.next_i
         self.next_i += 1
         stats.arrivals += 1
-        stats.arrival_tokens += self._tok_l[i]
+        stats.arrival_tokens += self._tokens_list[i]
         if self.request_queue:
             self.request_queue.append(i)
         else:
@@ -271,4 +312,4 @@ class EndpointSimulator:
         q = np.fromiter(self.request_queue, dtype=np.int64, count=len(self.request_queue))
         if len(q) == 0:
             return 0
-        return int(np.sum((self.t - self.arrival[q]) + self.prefill[q] > self.cfg.slo_ttft_s))
+        return int(np.sum((self.now_s - self.arrival[q]) + self.prefill[q] > self.cfg.slo_ttft_s))
