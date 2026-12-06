@@ -287,6 +287,11 @@ def test_cold_start_delays_capacity():
     assert env.sim.total_warm == warm_before + 1
 
 
+def test_seven_day_trace_has_seven_day_starts_even_when_scaled():
+    trace = hand_trace(np.linspace(10.0, 7 * DAY_S - 0.1, 1000), np.full(1000, 500), np.full(1000, 5))
+    assert trace.day_starts() == trace.scaled(2.0).day_starts() == [d * DAY_S for d in range(7)]
+
+
 def test_trace_scaling_changes_volume():
     tr = random_trace(hours=1)
     assert abs(len(tr.scaled(0.5)) / len(tr) - 0.5) < 0.02
