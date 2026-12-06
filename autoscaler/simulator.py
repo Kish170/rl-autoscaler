@@ -26,7 +26,11 @@ from .trace import Trace
 
 @dataclass
 class IntervalStats:
-    """What happened during one decision interval"""
+    """What happened during one decision interval
+
+    slo_violations counts each late request once, in the interval its lateness became known: when it was admitted,
+    or, if it is still in the global queue, when it has waited too long to meet the SLO
+    """
     arrivals: int = 0
     arrival_tokens: float = 0.0
     started: int = 0
@@ -83,6 +87,8 @@ class EndpointSimulator:
         self._decode_steps_list = np.maximum(self.gen - 1, 0).tolist()
         self._tokens_list = (self.ctx + self.gen).tolist()
         self._ttft_list = [math.nan] * self.n
+        self._charged_while_queued = [False] * self.n
+        self._late_heap: list[tuple[float, int]] = []  # (time a queued request can no longer meet the SLO, request index)
         self._e2e_list = [math.nan] * self.n
         self.next_i = 0
 
@@ -203,9 +209,14 @@ class EndpointSimulator:
         """Send a newly arrived request i to the best replica with room, otherwise queue it"""
         rid = self._best_replica(i, t)
         if rid is None:
-            self.request_queue.append(i)
+            self._add_to_global_queue(i)
         else:
             self._start(i, rid, t, stats)
+
+    def _add_to_global_queue(self, i: int) -> None:
+        """Put request i at the back of the global queue and note when it can no longer meet the SLO"""
+        self.request_queue.append(i)
+        heapq.heappush(self._late_heap, (self._arrival_list[i] + self.cfg.slo_ttft_s - self._prefill_list[i], i))
 
     def _dispatch_from_queue(self, t: float, stats: IntervalStats) -> None:
         """Send queued requests, in FIFO order, to the best replica with room, until the head fits nowhere or the queue is empty"""
@@ -238,13 +249,13 @@ class EndpointSimulator:
         return first_token, finish
 
     def _record_latencies(self, i: int, first_token: float, finish: float, stats: IntervalStats) -> None:
-        """Store request i's TTFT and end-to-end latency, and count it as started (and as a violation if TTFT > SLO)"""
+        """Store request i's TTFT and end-to-end latency, and count it as started (and as a violation if TTFT > SLO, unless already charged while queued)"""
         arrival = self._arrival_list[i]
         ttft = first_token - arrival
         self._ttft_list[i] = ttft
         self._e2e_list[i] = finish - arrival
         stats.started += 1
-        if ttft > self.cfg.slo_ttft_s:
+        if ttft > self.cfg.slo_ttft_s and not self._charged_while_queued[i]:
             stats.slo_violations += 1
 
     # event loop
@@ -275,7 +286,18 @@ class EndpointSimulator:
                 self._handle_arrival(t_arrival, stats)
 
         self.now_s = t_end
+        stats.slo_violations += self._charge_late_waiters(t_end)
         return stats
+
+    def _charge_late_waiters(self, t: float) -> int:
+        """Count requests still in the global queue that can no longer meet the SLO by time t"""
+        charged = 0
+        while self._late_heap and self._late_heap[0][0] <= t:
+            _, i = heapq.heappop(self._late_heap)
+            if math.isnan(self._ttft_list[i]):  # admitted ones are judged by their TTFT at admission
+                self._charged_while_queued[i] = True
+                charged += 1
+        return charged
 
     def _handle_finish(self, t: float, stats: IntervalStats) -> None:
         """A running request finishes: free its slot and KV tokens, then delete its replica if it was draining and is now empty, or dispatch the queue"""
@@ -301,15 +323,12 @@ class EndpointSimulator:
         stats.arrivals += 1
         stats.arrival_tokens += self._tokens_list[i]
         if self.request_queue:
-            self.request_queue.append(i)
+            self._add_to_global_queue(i)
         else:
             self._route(i, t, stats)
 
     # end of episode
 
     def overdue_waiting(self) -> int:
-        """Requests still queued that have already waited longer than the SLO"""
-        q = np.fromiter(self.request_queue, dtype=np.int64, count=len(self.request_queue))
-        if len(q) == 0:
-            return 0
-        return int(np.sum((self.now_s - self.arrival[q]) + self.prefill[q] > self.cfg.slo_ttft_s))
+        """Requests still in the global queue that have already been charged as late"""
+        return sum(self._charged_while_queued[i] for i in self.request_queue)

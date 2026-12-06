@@ -211,6 +211,34 @@ def test_signals_count_requests_waiting_in_prefill_lines():
     assert sim.in_flight_per_replica == 3
 
 
+def test_interval_charges_add_up_to_the_episode_violation_count():
+    cfg = SimConfig(initial_replicas=1)
+    # one replica at 150 requests/s is badly overloaded, so requests are charged both at admission and while queued
+    sim = EndpointSimulator(cfg, random_trace(hours=1, rate=150), 0, 3600)
+    charged = 0
+    while not sim.done:
+        charged += sim.run_interval().slo_violations
+    started = sim.ttft[~np.isnan(sim.ttft)]
+    assert charged == int(np.sum(started > cfg.slo_ttft_s)) + sim.overdue_waiting()
+
+
+def test_queued_request_is_charged_once_when_it_becomes_late():
+    cfg = SimConfig(initial_replicas=1, max_running_requests=1)
+    # A holds the only slot for ~53 s, so B queues, becomes late within seconds, and is admitted only after A finishes
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 1.0], [1000, 1000], [5_000, 5]), 0, 90)
+    assert [sim.run_interval().slo_violations for _ in range(3)] == [1, 0, 0]
+    assert sim.ttft[1] > cfg.slo_ttft_s
+
+
+def test_request_never_admitted_is_still_charged_once():
+    cfg = SimConfig(initial_replicas=1, max_running_requests=1)
+    # A decodes for longer than the episode, so B is never admitted
+    sim = EndpointSimulator(cfg, hand_trace([0.0, 1.0], [1000, 1000], [12_000, 5]), 0, 60)
+    first, second = sim.run_interval(), sim.run_interval()
+    assert (first.slo_violations, second.slo_violations) == (1, 0) and np.isnan(sim.ttft[1])
+    assert sim.overdue_waiting() == 1
+
+
 def test_more_replicas_means_fewer_violations():
     trace = random_trace(rate=150)
 
