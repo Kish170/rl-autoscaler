@@ -86,10 +86,11 @@ class QLearningAgent:
                              "(trained with a different max_replicas or use_weekend?)")
         self.q, self.visits = q, visits
 
-    def train(self, env, n_episodes: int | None = None, seed: int = 0) -> list[float]:
+    def train(self, env, n_episodes: int | None = None, seed: int = 0, on_episode=None) -> list[float]:
         """Train on env's episodes and return each episode's total reward (the learning curve)
 
         The days trained on are the env's day_starts, so pass an env restricted to the training days
+        on_episode(episode, total_reward, epsilon), if given, is called after every episode
         """
         n_episodes = n_episodes or self.ql.episodes
         rng = np.random.default_rng(seed)
@@ -106,4 +107,6 @@ class QLearningAgent:
                 self.update(s, a, reward, s_next, terminated)
                 s, total, done = s_next, total + reward, terminated or truncated
             returns.append(total)
+            if on_episode is not None:
+                on_episode(episode, total, eps)
         return returns
