@@ -36,14 +36,8 @@ REPORTED = ["slo_violation_rate", "worst_hour_violation_rate", "replica_minutes"
 def one_hpa_day(trace: Trace, day: int, metric: str, target: float, stabilization_s: int) -> dict:
     """One day of the code trace under an HPA with these settings"""
     cfg = EnvConfig()
-    env = AutoscalerEnv(trace, cfg)
-    env.reset(options={"start_s": day * DAY_S})
     hpa = HPAPolicy(metric, target, stabilization_s=stabilization_s, decision_interval_s=cfg.sim.decision_interval_s)
-    while True:
-        *_, truncated, info = env.apply_delta(hpa.act(env.sim))
-        if truncated:
-            break
-    metrics = info["episode_metrics"]
+    metrics = AutoscalerEnv(trace, cfg).run_day(hpa, day * DAY_S)
     return {"metric": metric, "target": target, "stabilization_s": stabilization_s, "day": day,
             **{key: metrics[key] for key in REPORTED}}
 
