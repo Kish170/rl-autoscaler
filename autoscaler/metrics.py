@@ -31,11 +31,14 @@ class EpisodeRecorder:
         def p95(x):
             return float(np.percentile(x, 95)) if len(x) else float("nan")
 
+        decoded = started & (sim.gen > 1)
+        tpot = (sim.e2e[decoded] - sim.ttft[decoded]) / (sim.gen[decoded] - 1)
         return {
             "requests": int(sim.n),
             "slo_violation_rate": (int(violated.sum()) + overdue) / max(sim.n, 1),
             "p95_ttft_s": p95(sim.ttft[started]),
             "p95_e2e_s": p95(sim.e2e[started]),
+            "p95_tpot_s": p95(tpot),
             "replica_minutes": self.replica_seconds / 60.0,
             "churn": self.churn,
             "worst_hour_violation_rate": float(hourly_rate.max()) if len(hourly_rate) else 0.0,

@@ -7,6 +7,7 @@ from gymnasium.utils.env_checker import check_env
 from autoscaler.config import SERVICE_MODEL, EnvConfig, ServiceConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
+from autoscaler.metrics import EpisodeRecorder
 from autoscaler.simulator import EndpointSimulator
 from autoscaler.trace import DAY_S, Trace
 
@@ -105,6 +106,13 @@ def test_lone_request_timing_is_exact():
     step = s.decode_step_s(1, 2000 + 21 / 2)
     assert np.isclose(sim.ttft[0], prefill)
     assert np.isclose(sim.e2e[0], prefill + 20 * step)
+
+
+def test_tpot_is_decode_time_per_output_token_after_the_first():
+    cfg = SimConfig(initial_replicas=1)
+    sim = EndpointSimulator(cfg, hand_trace([10.25], [2000], [21]), 0, 60)
+    sim.run_interval()
+    assert np.isclose(EpisodeRecorder().summary(sim)["p95_tpot_s"], cfg.service.decode_step_s(1, 2000 + 21 / 2))
 
 
 def test_full_replica_makes_request_wait_until_a_slot_frees():

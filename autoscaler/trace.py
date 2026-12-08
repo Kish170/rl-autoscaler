@@ -2,6 +2,7 @@
 
 Turns a prepared parquet file into plain NumPy arrays for the simulator, with helpers for working with time:
     * load_trace: reads a parquet file into a Trace (arrival seconds, prompt tokens, reply tokens per request)
+    * load_trace_compact: the same trace from a plain .npz copy, much lighter to load than the parquet when many worker processes start at once
     * Trace.day_starts: start time in seconds of each day in the trace
     * Trace.window: index range of the requests arriving in a time window
     * Trace.second_of_day: seconds since midnight, used for the time-of-day features
@@ -13,10 +14,13 @@ Notes:
     * Only this module deals with parquet files and timestamps; the simulator only sees plain numbers
 """
 from dataclasses import dataclass
+import os
+from pathlib import Path
 import numpy as np
 import pandas as pd
 
 DAY_S = 24 * 3600
+CACHE_DIR = Path(__file__).resolve().parents[1] / "results" / "cache"
 
 
 @dataclass
@@ -79,6 +83,21 @@ class Trace:
         t, idx = t[inside], idx[inside]
         order = np.argsort(t, kind="stable")
         return Trace(self.start, t[order], self.context_tokens[idx][order], self.generated_tokens[idx][order])
+
+
+def load_trace_compact(path: str, cache_dir: Path = CACHE_DIR) -> Trace:
+    """Load a trace from its .npz copy in cache_dir, writing the copy from the parquet file first if it is missing or older"""
+    compact = cache_dir / (Path(path).stem + ".npz")
+    if not compact.exists() or compact.stat().st_mtime < Path(path).stat().st_mtime:
+        trace = load_trace(path)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        partial = compact.with_name(compact.name + f".partial-{os.getpid()}")
+        with open(partial, "wb") as f:
+            np.savez(f, start=np.array(str(trace.start)), arrival_s=trace.arrival_s,
+                     context_tokens=trace.context_tokens.astype(np.int32), generated_tokens=trace.generated_tokens.astype(np.int32))
+        os.replace(partial, compact)
+    with np.load(compact) as data:
+        return Trace(pd.Timestamp(str(data["start"])), data["arrival_s"], data["context_tokens"], data["generated_tokens"])
 
 
 def load_trace(path: str) -> Trace:

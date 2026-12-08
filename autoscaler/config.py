@@ -24,6 +24,7 @@ CALIBRATION = calibration.load()
 TRAIN_DAYS = (0, 1, 2, 3)
 VALIDATION_DAY = 4
 TEST_DAYS = (5, 6)
+SLO_MAX_VIOLATION_RATE = 0.05
 
 
 def calibrated(section: str, key: str, default):
