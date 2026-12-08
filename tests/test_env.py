@@ -1,4 +1,5 @@
 """Sanity checks. Run with:  python -m pytest -q  or  python tests/test_env.py"""
+import dataclasses
 import math
 import numpy as np
 import pandas as pd
@@ -272,6 +273,19 @@ def test_prefill_busy_fraction_leaves_out_draining_replicas():
     backlog_s = sim.replicas_to_prefill_free_at[kept] - 30
     sim.run_interval()
     assert np.isclose(sim.prefill_busy_fraction, min(backlog_s, 30) / 30)
+
+
+def test_worst_hour_counts_hours_from_the_episode_start_and_includes_overdue_requests():
+    # episode hours are [1000, 4600) and [4600, 8200); the long request at 8180 still holds the KV budget at the end,
+    # so the request at 8185 is overdue and unserved: hour 2 has 1 late of 3, hour 1 none
+    cfg = dataclasses.replace(small_kv_cfg(1), slo_ttft_s=1.5)
+    trace = hand_trace([3000.0, 4700.0, 8180.0, 8185.0], [500, 500, 1000, 1000], [5, 5, 1990, 5])
+    sim = EndpointSimulator(cfg, trace, 1000, 7200)
+    recorder = EpisodeRecorder()
+    while not sim.done:
+        recorder.record(sim.run_interval(), 0, sim.total_replicas)
+    summary = recorder.summary(sim)
+    assert summary["unserved_overdue"] == 1 and np.isclose(summary["worst_hour_violation_rate"], 1 / 3)
 
 
 def test_interval_charges_add_up_to_the_episode_violation_count():
