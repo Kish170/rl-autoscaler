@@ -2,8 +2,10 @@
 import os
 import numpy as np
 import pandas as pd
-from autoscaler.config import SimConfig
+from autoscaler.config import EnvConfig, SimConfig
+from autoscaler.env import AutoscalerEnv
 from autoscaler.fixed_fleet import code_hash, is_current, simulate_fixed_fleet
+from autoscaler.policies import StaticPolicy
 from autoscaler.trace import Trace, load_trace, load_trace_compact
 
 START = pd.Timestamp("2024-05-10", tz="UTC")
@@ -19,6 +21,18 @@ def test_fixed_fleet_violations_add_up_to_the_episode_metrics():
     violations, summary = simulate_fixed_fleet(random_trace(82_800, 86_400), SimConfig(), day=0, replicas=1)
     assert len(violations) == 2880 and summary["unserved_overdue"] > 0
     assert violations.sum() == round(summary["slo_violation_rate"] * summary["requests"])
+
+
+def test_a_static_policy_through_the_env_matches_the_fixed_fleet_run():
+    # one replica is overloaded by the last hour's 20,000 requests, so violations and overdue requests must match too
+    trace = random_trace(82_800, 86_400)
+    _, cached = simulate_fixed_fleet(trace, SimConfig(), day=0, replicas=1)
+    cfg = EnvConfig()
+    cfg.sim.initial_replicas = 1
+    replayed = AutoscalerEnv(trace, cfg).run_day(StaticPolicy(1), start_s=0)
+    assert cached["unserved_overdue"] > 0
+    for key in ("slo_violation_rate", "worst_hour_violation_rate", "replica_minutes", "unserved_overdue"):
+        assert replayed[key] == cached[key], key
 
 
 def test_fixed_fleet_can_exceed_the_default_replica_budget():

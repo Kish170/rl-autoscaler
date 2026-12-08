@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from gymnasium.utils.env_checker import check_env
-from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, ServiceConfig, SimConfig
+from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, RewardConfig, ServiceConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
 from autoscaler.metrics import EpisodeRecorder
@@ -340,6 +340,22 @@ def test_apply_delta_moves_several_replicas_and_counts_all_of_them_as_churn():
     while not env.step(1)[3]:
         pass
     assert env.recorder.summary(env.sim)["churn"] == 3
+
+
+def test_reward_is_replica_cost_plus_weighted_violations_plus_applied_churn():
+    # unusual weights so a swapped or missing term shows; the +5 is clipped to +1 at max_replicas = 3
+    cfg = short_cfg(1)
+    cfg.reward = RewardConfig(replica_cost=2.0, slo_weight=0.3, churn_weight=0.7)
+    cfg.sim.initial_replicas, cfg.sim.max_replicas = 2, 3
+    env = AutoscalerEnv(random_trace(hours=1, rate=150), cfg)
+    env.reset(options={"start_s": 0})
+    violations = 0
+    for delta in [0, 0, 5, 0, -1, 0]:
+        _, reward, _, _, info = env.apply_delta(delta)
+        expected = -(2.0 * info["replicas"] + 0.3 * info["slo_violations"] + 0.7 * abs(info["applied_delta"]))
+        assert np.isclose(reward, expected)
+        violations += info["slo_violations"]
+    assert violations > 0
 
 
 def test_step_is_apply_delta_with_one_replica():

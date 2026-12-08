@@ -21,7 +21,7 @@ import pandas as pd
 from autoscaler import calibration
 from autoscaler.config import SLO_MAX_VIOLATION_RATE, TRAIN_DAYS, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
-from autoscaler.fixed_fleet import load_cache, run_in_parallel, trace_path
+from autoscaler.fixed_fleet import calibration_stamp, load_cache, run_in_parallel, trace_path
 from autoscaler.oracle import OraclePolicy, estimate_plan, plan_warm_replicas, warmup_intervals
 from autoscaler.trace import DAY_S, Trace
 from autoscaler.tuning import pick_slo_weights
@@ -93,6 +93,7 @@ def main():
     calibration.update("reward", {
         "slo_weights": weights, "most_late": MOST_LATE, "fewest_late": FEWEST_LATE,
         "weights_searched": [float(f"{weight:.3g}") for weight in SLO_WEIGHTS], "train_days": list(TRAIN_DAYS),
+        "stamp": calibration_stamp(cfg.sim),
     })
     print(f"wrote reward section to {calibration.PATH.name}")
 
