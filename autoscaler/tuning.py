@@ -6,16 +6,16 @@
 from collections.abc import Sequence
 import pandas as pd
 
-SETTING_COLUMNS = ["target", "stabilization_s"]
+SETTING_COLUMNS = ["metric", "target", "stabilization_s"]
 
 
 def pick_hpa_settings(runs: pd.DataFrame, train_days: Sequence[int], validation_day: int,
                       max_violation_rate: float) -> tuple[tuple | None, bool]:
     """Cheapest settings on the validation day among those meeting the SLO on every training day
 
-    runs has one row per (target, stabilization_s, day) with slo_violation_rate and replica_minutes.
-    Returns the chosen (target, stabilization_s), or None if no settings meet the SLO on every training day,
-    and whether the choice also within_slo the SLO on the validation day (if none does, the fewest violations win).
+    runs has one row per (metric, target, stabilization_s, day) with slo_violation_rate and replica_minutes.
+    Returns the chosen (metric, target, stabilization_s), or None if no settings meet the SLO on every training day,
+    and whether the choice also meets the SLO on the validation day (if none does, the fewest violations win).
     """
     worst_train = runs[runs.day.isin(train_days)].groupby(SETTING_COLUMNS).slo_violation_rate.max()
     shortlist = worst_train[worst_train <= max_violation_rate].index

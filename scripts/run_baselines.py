@@ -55,14 +55,14 @@ def main():
 
     starts = trace.day_starts() or [0]
     delta_t = cfg.sim.decision_interval_s
-    tuned = dict(target=calibrated("hpa", "in_flight_target", 2.0),
+    tuned = dict(metric=calibrated("hpa", "metric", "prefill_busy"), target=calibrated("hpa", "target", 0.8),
                  stabilization_s=calibrated("hpa", "stabilization_s", 300), decision_interval_s=delta_t)
     policies = [
         StaticPolicy(cfg.sim.initial_replicas),
         StaticPolicy(cfg.sim.max_replicas),
         HPAPolicy("prefill_busy", target=0.8, decision_interval_s=delta_t, name="hpa_default"),
-        HPAPolicy("in_flight", **tuned, name="hpa_tuned"),
-        HPAPolicy("in_flight", **tuned, max_step=1, name="hpa_tuned_pm1"),
+        HPAPolicy(**tuned, name="hpa_tuned"),
+        HPAPolicy(**tuned, max_step=1, name="hpa_tuned_pm1"),
     ]
 
     rows = [run_policy(trace, cfg, pol, starts[d]) for d in args.days for pol in policies]
