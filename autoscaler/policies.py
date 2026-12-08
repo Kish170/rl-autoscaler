@@ -76,6 +76,8 @@ class HPAPolicy:
 
     def act(self, sim: EndpointSimulator) -> int:
         total = sim.total_replicas
+        if not self.recommendations:
+            self.recommendations.extend([total] * (self.window - 1))
         self.recommendations.append(self.recommend(sim))
         if self.recommendations[-1] > total:
             limit = total

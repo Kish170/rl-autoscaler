@@ -40,6 +40,10 @@ def test_hpa_scales_down_only_after_the_stabilization_window():
     assert quiet[:9] == [0] * 9 and quiet[9] == 3 - 10
 
 
+def test_hpa_holds_its_size_at_an_idle_first_decision():
+    assert HPAPolicy("prefill_busy", target=0.8).act(signals(8, busy=0.0)) == 0
+
+
 def test_hpa_pm1_moves_one_replica_at_a_time():
     hpa = HPAPolicy("in_flight", target=10.0, max_step=1)
     assert hpa.act(signals(10, in_flight=30.0)) == 1
