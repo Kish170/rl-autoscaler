@@ -4,12 +4,21 @@
     * Minimizes the agents' own reward (replica cost, SLO penalty, churn) by dynamic programming over warm counts
     * Adds replicas a cold start ahead of when they are needed, and pays for them while they warm up
     * Can be limited to one replica per decision, like the RL agents
+    * OraclePolicy turns a plan into scaling actions, so it runs through the environment like every other policy;
+      a plan limited to one replica per interval also changes by at most one replica per decision
 
 Notes:
     * The plan is replayed through the simulator, and the replay gives the reported numbers
 """
+import math
 import numpy as np
-from .config import RewardConfig
+from .config import RewardConfig, SimConfig
+from .simulator import EndpointSimulator
+
+
+def warmup_intervals(cfg: SimConfig) -> int:
+    """Decision intervals a new replica needs before it can serve a whole interval"""
+    return math.ceil(cfg.cold_start_s / cfg.decision_interval_s)
 
 
 def plan_warm_replicas(violations: np.ndarray, initial_replicas: int, warmup_intervals: int, reward: RewardConfig,
@@ -45,3 +54,34 @@ def plan_warm_replicas(violations: np.ndarray, initial_replicas: int, warmup_int
     for t in range(n_intervals - 1, 0, -1):
         path[t - 1] = best_previous[t, path[t]]
     return sizes[path]
+
+
+def estimate_plan(plan: np.ndarray, violations: np.ndarray, initial_replicas: int, warmup_intervals: int,
+                  decision_interval_s: int) -> dict:
+    """What the planner expects a plan to cost: SLO violations and replica-minutes, warming time included"""
+    added = np.maximum(np.diff(plan, prepend=initial_replicas), 0).sum()
+    replica_intervals = plan.sum() + added * warmup_intervals
+    return {"slo_violations": float(violations[np.arange(len(plan)), plan - 1].sum()),
+            "replica_minutes": float(replica_intervals * decision_interval_s / 60)}
+
+
+class OraclePolicy:
+    """Follows a warm-replica plan, adding each replica a cold start before the plan needs it warm"""
+
+    def __init__(self, plan: np.ndarray, warmup_intervals: int, name: str = "oracle"):
+        self.plan = plan
+        self.warmup_intervals = warmup_intervals
+        self.name = name
+        self.reset()
+
+    def reset(self):
+        self.decision = 0
+
+    def act(self, sim: EndpointSimulator) -> int:
+        if self.decision >= len(self.plan):
+            raise ValueError(f"the plan covers {len(self.plan)} decisions but the episode is longer")
+        needed = int(self.plan[self.decision:self.decision + self.warmup_intervals + 1].max())
+        if needed > sim.cfg.max_replicas:
+            raise ValueError(f"the plan needs {needed} replicas but max_replicas is {sim.cfg.max_replicas}")
+        self.decision += 1
+        return needed - sim.total_replicas

@@ -11,6 +11,7 @@ Notes:
     * Observations are not scaled here: PPO normalizes them with VecNormalize, and tabular Q-learning bins raw values (its bin edges are in seconds)
     * Rates are averaged over the last decision interval
     * Baselines that change the fleet by more than one replica call apply_delta, which scores the interval exactly like step
+    * run_day replays a whole day under a reference policy
 """
 import math
 import gymnasium as gym
@@ -130,3 +131,17 @@ class AutoscalerEnv(gym.Env):
         if truncated:
             info["episode_metrics"] = self.recorder.summary(self.sim)
         return self._obs(), float(reward), False, truncated, info
+
+    def run_day(self, policy, start_s: float) -> dict:
+        """Replay one day from start_s under a reference policy (anything with reset() and act(sim) -> change in replicas)
+
+        Scored exactly like the RL agents. Returns the episode metrics and the total reward.
+        """
+        self.reset(options={"start_s": start_s})
+        policy.reset()
+        total_reward = 0.0
+        while True:
+            _, reward, _, truncated, info = self.apply_delta(policy.act(self.sim))
+            total_reward += reward
+            if truncated:
+                return {**info["episode_metrics"], "return": total_reward}
