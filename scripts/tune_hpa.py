@@ -21,7 +21,7 @@ import pandas as pd
 from autoscaler import calibration
 from autoscaler.config import SLO_MAX_VIOLATION_RATE, TRAIN_DAYS, VALIDATION_DAY, EnvConfig
 from autoscaler.env import AutoscalerEnv
-from autoscaler.fixed_fleet import run_in_parallel, trace_path
+from autoscaler.fixed_fleet import calibration_stamp, run_in_parallel, trace_path
 from autoscaler.policies import HPAPolicy
 from autoscaler.trace import DAY_S, Trace
 from autoscaler.tuning import SETTING_COLUMNS, pick_hpa_settings
@@ -92,6 +92,7 @@ def main():
         "targets_searched": {name: list(values) for name, values in TARGETS.items()},
         "windows_searched_s": list(WINDOWS_S),
         "train_days": list(TRAIN_DAYS), "validation_day": VALIDATION_DAY,
+        "stamp": calibration_stamp(EnvConfig().sim),
     })
     print(f"wrote hpa section to {calibration.PATH.name}")
 

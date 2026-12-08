@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 SIMULATOR_FILES = tuple(REPO / name for name in (
     "autoscaler/simulator.py", "autoscaler/config.py", "autoscaler/service_model.json", "autoscaler/metrics.py",
     "autoscaler/trace.py", "autoscaler/fixed_fleet.py", "scripts/build_fixed_fleet_cache.py"))
+CALIBRATION_FILES = SIMULATOR_FILES + tuple(REPO / "autoscaler" / name for name in ("env.py", "policies.py", "oracle.py"))
 MAX_WORKERS = 6
 
 _worker_trace: Trace | None = None
@@ -63,6 +64,14 @@ def cache_stamp(trace_name: str) -> dict:
     """What a fixed-fleet cache for this trace must be built from: simulator code, SLO threshold and trace file"""
     return {"code_hash": code_hash(), "slo_ttft_s": SimConfig().slo_ttft_s,
             "trace_mtime_s": os.path.getmtime(trace_path(trace_name))}
+
+
+def calibration_stamp(cfg: SimConfig, with_fleet_limits: bool = True) -> dict:
+    """What a calibration result is measured with: the code that runs, the SLO threshold and (optionally) the fleet limits"""
+    stamp = {"code_hash": code_hash(CALIBRATION_FILES), "slo_ttft_s": cfg.slo_ttft_s}
+    if with_fleet_limits:
+        stamp.update(max_replicas=cfg.max_replicas, initial_replicas=cfg.initial_replicas)
+    return stamp
 
 
 def is_current(cache_file: Path, stamp: dict) -> bool:
