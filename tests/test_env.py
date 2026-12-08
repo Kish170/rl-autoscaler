@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from gymnasium.utils.env_checker import check_env
-from autoscaler.config import SERVICE_MODEL, EnvConfig, ServiceConfig, SimConfig
+from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, ServiceConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
 from autoscaler.metrics import EpisodeRecorder
@@ -44,6 +44,17 @@ def short_cfg(hours: float = 2) -> EnvConfig:
 @pytest.mark.filterwarnings("ignore:.*maximum value is infinity")  # counts and rates have no upper limit, so inf is the true bound
 def test_gymnasium_api():
     check_env(AutoscalerEnv(random_trace(), short_cfg()), skip_render_check=True)
+
+
+def test_observations_stay_finite_over_an_overloaded_episode():
+    cfg = short_cfg(1)
+    cfg.sim.initial_replicas = 1
+    env = AutoscalerEnv(random_trace(hours=1, rate=150), cfg)
+    obs, _ = env.reset(options={"start_s": 0})
+    truncated = False
+    while not truncated:
+        assert np.all(np.isfinite(obs)) and obs.shape == (N_OBS,)
+        obs, _, _, truncated, _ = env.step(1)
 
 
 def test_episode_truncates_and_never_terminates():
@@ -282,6 +293,31 @@ def test_more_replicas_means_fewer_violations():
                 return info["episode_metrics"]["slo_violation_rate"]
 
     assert violations(1) > violations(8)
+
+
+def test_apply_delta_moves_several_replicas_and_counts_all_of_them_as_churn():
+    env = AutoscalerEnv(random_trace(), short_cfg(1))
+    env.reset(options={"start_s": 0})
+    _, _, _, _, info = env.apply_delta(3)
+    assert info["applied_delta"] == 3 and env.sim.total_replicas == env.cfg.sim.initial_replicas + 3
+    while not env.step(1)[3]:
+        pass
+    assert env.recorder.summary(env.sim)["churn"] == 3
+
+
+def test_step_is_apply_delta_with_one_replica():
+    envs = [AutoscalerEnv(random_trace(), short_cfg(1)) for _ in range(2)]
+    for env in envs:
+        env.reset(options={"start_s": 0})
+    by_step, by_delta = envs[0].step(2), envs[1].apply_delta(1)
+    assert np.array_equal(by_step[0], by_delta[0]) and by_step[1:4] == by_delta[1:4]
+
+
+def test_episodes_start_on_training_days_by_default():
+    trace = hand_trace(np.linspace(10.0, 7 * DAY_S - 0.1, 1000), np.full(1000, 500), np.full(1000, 5))
+    env = AutoscalerEnv(trace, short_cfg(1))
+    starts = {env.reset(seed=seed)[1]["now_s"] for seed in range(50)}
+    assert starts == {d * DAY_S for d in TRAIN_DAYS}
 
 
 def test_cold_start_delays_capacity():
