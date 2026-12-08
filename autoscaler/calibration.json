@@ -11,5 +11,26 @@
       3
     ],
     "unavoidable_violation_share": 0.0
+  },
+  "sizing": {
+    "static_avg": 8,
+    "static_best": 21,
+    "static_peak": 22,
+    "max_replicas": 28,
+    "initial_replicas": 8,
+    "budget_headroom": 1.25,
+    "validation_peak_replicas": 24,
+    "prefill_demand_replicas": 7.565,
+    "kv_demand_replicas": 0.1166,
+    "weekdays_for_static_avg": [
+      0,
+      3
+    ],
+    "train_days": [
+      0,
+      1,
+      2,
+      3
+    ]
   }
 }
