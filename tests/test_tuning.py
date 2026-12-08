@@ -1,6 +1,8 @@
 """Checks for choosing the tuned HPA's settings. Run with: python -m pytest -q"""
 import pandas as pd
-from autoscaler.tuning import pick_hpa_settings
+import pytest
+
+from autoscaler.tuning import pick_hpa_settings, pick_slo_weights
 
 
 def runs(rows, metric: str = "in_flight") -> pd.DataFrame:
@@ -33,3 +35,28 @@ def test_settings_with_the_same_target_and_window_but_different_metrics_are_judg
     grid = pd.concat([runs([(0.8, 300, 0, 0.01, 900), (0.8, 300, 4, 0.01, 800)], metric="in_flight"),
                       runs([(0.8, 300, 0, 0.01, 900), (0.8, 300, 4, 0.01, 700)], metric="prefill_busy")])
     assert pick_hpa_settings(grid, train_days=[0], validation_day=4, max_violation_rate=0.05) == (("prefill_busy", 0.8, 300), True)
+
+
+def test_slo_weights_span_from_mostly_late_on_average_to_almost_never_late_on_the_worst_day():
+    # the mean first drops to 50% at weight 0.01; the worst day first drops to 0.01% at weight 1 (the mean already at 0.1)
+    weights = [0.001, 0.01, 0.03, 0.1, 1.0, 10.0]
+    mean = pd.Series([0.9, 0.5, 0.2, 0.0001, 0.00005, 0.0], index=weights)
+    worst = pd.Series([1.0, 0.8, 0.4, 0.002, 0.0001, 0.0], index=weights)
+    assert pick_slo_weights(mean, worst, most_late=0.5, fewest_late=0.0001, count=3) == [0.01, 0.1, 1.0]
+
+
+def test_slo_weights_end_at_the_largest_weight_when_the_oracle_never_gets_almost_never_late():
+    rates = pd.Series([0.9, 0.4, 0.05], index=[0.01, 0.1, 1.0])
+    assert pick_slo_weights(rates, rates, most_late=0.5, fewest_late=0.0001, count=2) == [0.1, 1.0]
+
+
+def test_slo_weights_fail_when_the_oracle_is_always_mostly_late():
+    rates = pd.Series([0.9, 0.8], index=[0.01, 0.1])
+    with pytest.raises(ValueError):
+        pick_slo_weights(rates, rates, most_late=0.5, fewest_late=0.0001, count=2)
+
+
+def test_slo_weights_fail_when_one_grid_step_spans_the_whole_range():
+    rates = pd.Series([0.9, 0.0], index=[0.01, 0.1])
+    with pytest.raises(ValueError):
+        pick_slo_weights(rates, rates, most_late=0.5, fewest_late=0.0001, count=2)
