@@ -22,7 +22,7 @@ from autoscaler import calibration
 from autoscaler.config import SLO_MAX_VIOLATION_RATE, TRAIN_DAYS, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
 from autoscaler.fixed_fleet import calibration_stamp, load_cache, run_in_parallel, trace_path
-from autoscaler.oracle import OraclePolicy, estimate_plan, plan_warm_replicas, warmup_intervals
+from autoscaler.oracle import OraclePolicy, cold_start_intervals, estimate_plan, plan_warm_replicas
 from autoscaler.trace import DAY_S, Trace
 from autoscaler.tuning import pick_slo_weights
 
@@ -38,7 +38,7 @@ def one_oracle_day(trace: Trace, day: int, slo_weight: float, oracle: str, viola
     """Plan one training day with perfect foresight at this SLO weight, then replay the plan"""
     cfg = EnvConfig()
     cfg.reward = dataclasses.replace(cfg.reward, slo_weight=slo_weight)
-    warmup = warmup_intervals(cfg.sim)
+    warmup = cold_start_intervals(cfg.sim)
     plan = plan_warm_replicas(violations, cfg.sim.initial_replicas, warmup, cfg.reward, max_step=ORACLES[oracle])
     estimate = estimate_plan(plan, violations, cfg.sim.initial_replicas, warmup, cfg.sim.decision_interval_s)
     replay = AutoscalerEnv(trace, cfg).run_day(OraclePolicy(plan, warmup, name=oracle), day * DAY_S)
@@ -53,6 +53,12 @@ def main():
     cfg = EnvConfig()
     cache = load_cache("code", 1.0)
     days = list(cache["days"])
+    if cache["violations"].shape[1] < cfg.sim.max_replicas:
+        raise SystemExit(f"the cache stops at {cache['violations'].shape[1]} replicas, below max_replicas; "
+                         "raise MAX_FLEET in scripts/build_fixed_fleet_cache.py and rebuild the cache")
+    static_peak = calibrated("sizing", "static_peak", None)
+    if static_peak is None:
+        raise SystemExit("run scripts/size_statics.py first")
     tables = {day: cache["violations"][days.index(day), :cfg.sim.max_replicas, :].T for day in TRAIN_DAYS}
     rises = np.mean([np.mean(np.diff(table, axis=1) > 0) for table in tables.values()])
     print(f"violations rise with one more replica in {100 * rises:.3f} % of (interval, fleet size) cells")
@@ -85,7 +91,7 @@ def main():
     if free.max()[safe_weight] > FEWEST_LATE:
         print(f"note: no weight searched gets every training day to {100 * FEWEST_LATE:g} %; the safe end is the grid edge")
     safe = runs[(runs.oracle == "oracle") & (runs.slo_weight == safe_weight)]
-    static_peak_minutes = calibrated("sizing", "static_peak", None) * DAY_S / 60
+    static_peak_minutes = static_peak * DAY_S / 60
     meets_slo = bool((safe.slo_violation_rate <= SLO_MAX_VIOLATION_RATE).all())
     print(f"oracle at SLO weight {safe.slo_weight.iloc[0]:.3g}: meets the SLO on every training day: {meets_slo}; "
           f"{safe.replica_minutes.mean():.0f} replica-minutes a day vs static_peak {static_peak_minutes:.0f}")

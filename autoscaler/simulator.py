@@ -42,6 +42,7 @@ class IntervalStats:
 
 
 class EndpointSimulator:
+    """One episode of the endpoint: replays the trace's requests against a fleet that the policy scales"""
 
     def __init__(self, cfg: SimConfig, trace: Trace, start_s: float, length_s: float):
         self.cfg = cfg

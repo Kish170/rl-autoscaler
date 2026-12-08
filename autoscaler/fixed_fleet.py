@@ -37,7 +37,7 @@ def simulate_fixed_fleet(trace: Trace, cfg: SimConfig, day: int, replicas: int) 
     violations = []
     while not sim.done:
         stats = sim.run_interval()
-        recorder.record(stats, 0, sim.total_replicas)
+        recorder.record(stats, 0)
         violations.append(stats.slo_violations)
     return np.array(violations), recorder.summary(sim)
 
@@ -101,12 +101,12 @@ def _run_job(job):
     return fn(_worker_trace, *args)
 
 
-def run_in_parallel(fn, jobs: list[tuple], trace_path: str) -> list:
+def run_in_parallel(fn, jobs: list[tuple], trace_file: str) -> list:
     """Run fn(trace, *job) for every job, spread over worker processes, and return the results in job order
 
     Each job is an independent simulation; fn must be a module-level function so workers can import it.
     """
-    load_trace_compact(trace_path)  # writes the compact copy once, before workers start reading it
+    load_trace_compact(trace_file)  # writes the compact copy once, before workers start reading it
     workers = max(1, min(len(jobs), (os.cpu_count() or 2) - 2, MAX_WORKERS))
-    with ProcessPoolExecutor(workers, initializer=_load_worker_trace, initargs=(trace_path,)) as pool:
+    with ProcessPoolExecutor(workers, initializer=_load_worker_trace, initargs=(trace_file,)) as pool:
         return list(pool.map(_run_job, [(fn, job) for job in jobs]))

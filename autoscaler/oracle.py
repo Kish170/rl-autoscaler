@@ -16,7 +16,7 @@ from .config import RewardConfig, SimConfig
 from .simulator import EndpointSimulator
 
 
-def warmup_intervals(cfg: SimConfig) -> int:
+def cold_start_intervals(cfg: SimConfig) -> int:
     """Decision intervals a new replica needs before it can serve a whole interval"""
     return math.ceil(cfg.cold_start_s / cfg.decision_interval_s)
 
@@ -25,13 +25,11 @@ def plan_warm_replicas(violations: np.ndarray, initial_replicas: int, warmup_int
                        max_step: int | None = None) -> np.ndarray:
     """Warm replica count for every interval that minimizes the day's total cost under the agents' reward weights
 
-    violations[t, n - 1] is the SLO violations in interval t with n replicas. returns one count per interval.
+    violations[t, n - 1] is the SLO violations in interval t with n replicas; one count per interval is returned
     """
     n_intervals, n_sizes = violations.shape
     if not 1 <= initial_replicas <= n_sizes:
         raise ValueError(f"initial_replicas={initial_replicas} is outside the table's fleet sizes 1..{n_sizes}")
-    if not isinstance(warmup_intervals, (int, np.integer)):
-        raise TypeError(f"warmup_intervals must be a whole number of intervals, got {warmup_intervals!r}")
     sizes = np.arange(1, n_sizes + 1)
     change = sizes[None, :] - sizes[:, None]  # [from size, to size]
     transition_cost = reward.churn_weight * np.abs(change) + reward.replica_cost * warmup_intervals * np.maximum(change, 0)

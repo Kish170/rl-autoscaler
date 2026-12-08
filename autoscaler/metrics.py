@@ -9,12 +9,10 @@ class EpisodeRecorder:
     def __init__(self):
         self.replica_seconds = 0.0
         self.churn = 0
-        self.replicas_trace: list = []
 
-    def record(self, stats: IntervalStats, applied_delta: int, replicas: int) -> None:
+    def record(self, stats: IntervalStats, applied_delta: int) -> None:
         self.replica_seconds += stats.replica_seconds
         self.churn += abs(applied_delta)
-        self.replicas_trace.append(replicas)
 
     def summary(self, sim: EndpointSimulator) -> dict:
         slo = sim.cfg.slo_ttft_s

@@ -7,7 +7,7 @@ import pytest
 
 from autoscaler.config import EnvConfig, RewardConfig, SimConfig
 from autoscaler.env import AutoscalerEnv
-from autoscaler.oracle import OraclePolicy, estimate_plan, plan_warm_replicas, warmup_intervals
+from autoscaler.oracle import OraclePolicy, cold_start_intervals, estimate_plan, plan_warm_replicas
 from autoscaler.trace import Trace
 
 
@@ -93,8 +93,8 @@ def test_estimate_reads_each_interval_at_its_planned_fleet_size():
     assert estimate["slo_violations"] == 1 + 13 + 22 + 31
 
 
-def test_warmup_rounds_a_partial_interval_up():
-    assert warmup_intervals(SimConfig(cold_start_s=45, decision_interval_s=30)) == 2
+def test_cold_start_rounds_a_partial_interval_up():
+    assert cold_start_intervals(SimConfig(cold_start_s=45, decision_interval_s=30)) == 2
 
 
 def test_oracle_policy_rejects_a_plan_shorter_than_the_episode():

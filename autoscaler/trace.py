@@ -37,10 +37,6 @@ class Trace:
     def __len__(self) -> int:
         return len(self.arrival_s)
 
-    @property
-    def duration_s(self) -> float:
-        return float(self.arrival_s[-1]) if len(self) else 0.0
-
     def day_starts(self) -> list[int]:
         """Start time (s) of every day the trace covers"""
         if not len(self):

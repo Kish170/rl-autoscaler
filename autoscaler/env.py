@@ -41,8 +41,7 @@ class AutoscalerEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, trace: Trace, cfg: EnvConfig | None = None, day_starts: list[int] | None = None):
-        """
-        trace: per-request trace to replay
+        """trace: per-request trace to replay
         day_starts: start times (s) an episode may begin at
             Defaults to the code trace's training days, or 0 if the trace is shorter than a day
         """
@@ -120,12 +119,12 @@ class AutoscalerEnv(gym.Env):
         delta_t = self.cfg.sim.decision_interval_s
         self._last_rates = (stats.arrivals / delta_t, stats.arrival_tokens / delta_t)
 
-        reward = self.cfg.reward
+        weights = self.cfg.reward
         avg_replicas = stats.replica_seconds / delta_t
-        reward = -(reward.replica_cost * avg_replicas
-                   + reward.slo_weight * stats.slo_violations
-                   + reward.churn_weight * abs(applied))
-        self.recorder.record(stats, applied, self.sim.total_replicas)
+        reward = -(weights.replica_cost * avg_replicas
+                   + weights.slo_weight * stats.slo_violations
+                   + weights.churn_weight * abs(applied))
+        self.recorder.record(stats, applied)
         truncated = self.sim.done
         info = self._info(applied, stats)
         if truncated:
@@ -133,7 +132,7 @@ class AutoscalerEnv(gym.Env):
         return self._obs(), float(reward), False, truncated, info
 
     def run_day(self, policy, start_s: float) -> dict:
-        """Replay one day from start_s under a reference policy (anything with reset() and act(sim) -> change in replicas)
+        """Replay one episode (a day by default) from start_s under a reference policy, i.e. anything with reset() and act(sim)
 
         Scored exactly like the RL agents. Returns the episode metrics and the total reward.
         """
