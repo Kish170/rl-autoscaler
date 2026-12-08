@@ -32,5 +32,43 @@
       2,
       3
     ]
+  },
+  "hpa": {
+    "metric": "prefill_busy",
+    "target": 0.9,
+    "stabilization_s": 600,
+    "meets_slo_on_validation_day": true,
+    "targets_searched": {
+      "in_flight": [
+        0.5,
+        0.75,
+        1.0,
+        1.5,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "prefill_busy": [
+        0.6,
+        0.7,
+        0.8,
+        0.9,
+        0.95
+      ]
+    },
+    "windows_searched_s": [
+      150,
+      300,
+      600,
+      900,
+      1200
+    ],
+    "train_days": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "validation_day": 4
   }
 }
