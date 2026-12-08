@@ -77,8 +77,8 @@ class SimConfig:
     decision_interval_s: int = 30
     cold_start_s: int = 120
     min_replicas: int = 1
-    max_replicas: int = 16
-    initial_replicas: int = 4
+    max_replicas: int = calibrated("sizing", "max_replicas", 16)
+    initial_replicas: int = calibrated("sizing", "initial_replicas", 4)
     max_running_requests: int = 256 
     gpu_total_memory_gib: float = 80.0
     gpu_memory_utilization: float = 0.9 

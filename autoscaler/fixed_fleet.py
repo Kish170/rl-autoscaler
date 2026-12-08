@@ -2,6 +2,7 @@
 
     * The fixed-fleet cache, static sizing, the oracle and the static baselines all build on these runs
     * Many runs are independent of each other, so they can be spread over several CPU cores
+    * Each cache file is stamped with the code, SLO threshold and trace it came from, and read only if they still match
 
 Notes:
     * A fixed fleet never scales, so its results do not depend on the cold-start delay
@@ -10,13 +11,17 @@ from concurrent.futures import ProcessPoolExecutor
 import dataclasses
 import os
 from pathlib import Path
+import subprocess
 import numpy as np
 from .config import SimConfig
 from .metrics import EpisodeRecorder
 from .simulator import EndpointSimulator
 from .trace import CACHE_DIR, DAY_S, Trace, load_trace_compact
 
-MAX_WORKERS = 6  # each worker holds its own copy of the trace; more than 6 ran out of memory
+REPO = Path(__file__).resolve().parents[1]
+SIMULATOR_PATHS = ("autoscaler", ":(exclude)autoscaler/calibration.json", ":(exclude)autoscaler/sizing.py",
+                   "scripts/build_fixed_fleet_cache.py")
+MAX_WORKERS = 6 
 
 _worker_trace: Trace | None = None
 
@@ -40,12 +45,41 @@ def cache_path(trace_name: str, time_scale: float) -> Path:
     return CACHE_DIR / f"fixed_fleet_{trace_name}_ts{time_scale:g}.npz"
 
 
+def trace_path(trace_name: str) -> str:
+    """Processed parquet file for one trace"""
+    return str(REPO / "data" / "processed" / f"{trace_name}.parquet")
+
+
+def simulator_version() -> str:
+    """The last commit that changed the simulator code, with -dirty if it has uncommitted changes"""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+    dirty = git("status", "--porcelain", "--", *SIMULATOR_PATHS)
+    return git("log", "-1", "--format=%h", "--", *SIMULATOR_PATHS) + ("-dirty" if dirty else "")
+
+
+def cache_stamp(trace_name: str) -> dict:
+    """What a fixed-fleet cache for this trace must be built from: simulator commit, SLO threshold and trace file"""
+    return {"simulator_version": simulator_version(), "slo_ttft_s": SimConfig().slo_ttft_s,
+            "trace_mtime_s": os.path.getmtime(trace_path(trace_name))}
+
+
 def is_current(cache_file: Path, stamp: dict) -> bool:
     """Whether a cache file exists and was built with exactly this stamp from committed simulator code"""
     if not cache_file.exists() or stamp["simulator_version"].endswith("-dirty"):
         return False
     with np.load(cache_file) as cache:
         return all(cache[key].item() == value for key, value in stamp.items())
+
+
+def load_cache(trace_name: str, time_scale: float) -> dict[str, np.ndarray]:
+    """The fixed-fleet cache for one trace and time scale; refuses a file built from other code, SLO or trace"""
+    path = cache_path(trace_name, time_scale)
+    if not is_current(path, cache_stamp(trace_name)):
+        raise RuntimeError(f"{path.name} is missing or stale (or the simulator code is uncommitted); "
+                           "commit, then rerun scripts/build_fixed_fleet_cache.py")
+    with np.load(path) as cache:
+        return {key: cache[key] for key in cache.files}
 
 
 def _load_worker_trace(path: str) -> None:

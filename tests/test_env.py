@@ -37,6 +37,7 @@ def small_kv_cfg(replicas: int) -> SimConfig:
 def short_cfg(hours: float = 2) -> EnvConfig:
     cfg = EnvConfig()
     cfg.episode_s = int(hours * 3600)
+    cfg.sim.max_replicas, cfg.sim.initial_replicas = 16, 4
     return cfg
 
 

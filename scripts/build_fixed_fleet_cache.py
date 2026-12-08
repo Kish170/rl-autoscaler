@@ -13,13 +13,11 @@ Notes:
     * About 7 minutes per variant on 6 cores
 """
 import dataclasses
-import os
 from pathlib import Path
-import subprocess
 import time
 import numpy as np
 from autoscaler.config import SLO_MAX_VIOLATION_RATE, SimConfig
-from autoscaler.fixed_fleet import cache_path, is_current, run_in_parallel, simulate_fixed_fleet
+from autoscaler.fixed_fleet import cache_path, cache_stamp, is_current, run_in_parallel, simulate_fixed_fleet, trace_path
 from autoscaler.trace import Trace, load_trace_compact
 
 REPO = Path(__file__).resolve().parents[1]
@@ -37,19 +35,6 @@ def one_fleet_day(trace: Trace, day: int, replicas: int, time_scale: float) -> d
     return {"violations": violations, "requests": summary["requests"], **{m: summary[m] for m in METRICS}}
 
 
-def simulator_version() -> str:
-    """The last commit that changed the simulator or this script, with -dirty if either has uncommitted changes"""
-    paths = ("autoscaler", "scripts/build_fixed_fleet_cache.py")
-
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
-    return git("log", "-1", "--format=%h", "--", *paths) + ("-dirty" if git("status", "--porcelain", "--", *paths) else "")
-
-
-def trace_path(trace_name: str) -> str:
-    return str(REPO / "data" / "processed" / f"{trace_name}.parquet")
-
-
 def build(trace_name: str, time_scale: float, stamp: dict) -> None:
     """Simulate every day of one trace at every fleet size and save the results with their stamp"""
     days = list(range(len(load_trace_compact(trace_path(trace_name)).day_starts())))
@@ -57,7 +42,7 @@ def build(trace_name: str, time_scale: float, stamp: dict) -> None:
     jobs = [(day, n, time_scale) for day in days for n in fleet_sizes]
     started = time.time()
     results = run_in_parallel(one_fleet_day, jobs, trace_path(trace_name))
-    print(f"{trace_name} ts{time_scale:g}: {len(jobs)} fixed-fleet days simulated in {time.time() - started:.0f} s")
+    print(f"  {len(jobs)} fixed-fleet days simulated in {time.time() - started:.0f} s")
 
     def grid(key: str) -> np.ndarray:
         return np.array([r[key] for r in results]).reshape(len(days), len(fleet_sizes), *np.shape(results[0][key]))
@@ -77,13 +62,11 @@ def build(trace_name: str, time_scale: float, stamp: dict) -> None:
 
 
 def main():
-    version, slo_ttft_s = simulator_version(), SimConfig().slo_ttft_s
-    print(f"simulator {version}, SLO {slo_ttft_s} s")
     for trace_name, time_scale in VARIANTS:
-        stamp = {"simulator_version": version, "slo_ttft_s": slo_ttft_s,
-                 "trace_mtime_s": os.path.getmtime(trace_path(trace_name))}
+        stamp = cache_stamp(trace_name)
+        print(f"{trace_name} ts{time_scale:g}: simulator {stamp['simulator_version']}, SLO {stamp['slo_ttft_s']} s")
         if is_current(cache_path(trace_name, time_scale), stamp):
-            print(f"{trace_name} ts{time_scale:g}: already current, skipped")
+            print("  already current, skipped")
         else:
             build(trace_name, time_scale, stamp)
 
