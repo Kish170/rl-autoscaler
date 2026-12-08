@@ -251,6 +251,29 @@ def test_signals_count_requests_waiting_in_prefill_lines():
     assert sim.in_flight_per_replica == 3
 
 
+def test_prefill_busy_fraction_splits_prefills_across_intervals():
+    # request 0 prefills inside the first 30 s; request 1 starts 0.1 s before the boundary; request 2 waits behind it
+    cfg = SimConfig(initial_replicas=1)
+    sim = EndpointSimulator(cfg, hand_trace([1.0, 29.9, 29.95], [8000, 8000, 8000], [5, 5, 5]), 0, 60)
+    prefill = float(cfg.service.prefill_s(8000))
+    sim.run_interval()
+    assert np.isclose(sim.prefill_busy_fraction, (prefill + 0.1) / 30)
+    sim.run_interval()
+    assert np.isclose(sim.prefill_busy_fraction, (2 * prefill - 0.1) / 30)
+
+
+def test_prefill_busy_fraction_leaves_out_draining_replicas():
+    # 40 long prompts just before the boundary leave both lines busy well into the next interval
+    cfg = SimConfig(initial_replicas=2)
+    sim = EndpointSimulator(cfg, hand_trace(np.full(40, 29.0), np.full(40, 8000), np.full(40, 5)), 0, 60)
+    sim.run_interval()
+    sim.scale(-1)
+    kept = sim.warm_replicas[0]
+    backlog_s = sim.replicas_to_prefill_free_at[kept] - 30
+    sim.run_interval()
+    assert np.isclose(sim.prefill_busy_fraction, min(backlog_s, 30) / 30)
+
+
 def test_interval_charges_add_up_to_the_episode_violation_count():
     cfg = SimConfig(initial_replicas=1)
     # one replica at 150 requests/s is badly overloaded, so requests are charged both at admission and while queued
