@@ -3,7 +3,7 @@ import os
 import numpy as np
 import pandas as pd
 from autoscaler.config import SimConfig
-from autoscaler.fixed_fleet import is_current, simulate_fixed_fleet
+from autoscaler.fixed_fleet import code_hash, is_current, simulate_fixed_fleet
 from autoscaler.trace import Trace, load_trace, load_trace_compact
 
 START = pd.Timestamp("2024-05-10", tz="UTC")
@@ -51,21 +51,29 @@ def test_compact_copy_is_rewritten_when_the_parquet_is_newer(tmp_path):
     assert list(load_trace_compact(str(path), cache_dir=tmp_path).context_tokens) == [300, 400]
 
 
-STAMP = {"simulator_version": "abc1234", "slo_ttft_s": 1.52, "trace_mtime_s": 1_700_000_000.0}
+STAMP = {"code_hash": "3f2a9c01b7de", "slo_ttft_s": 1.52, "trace_mtime_s": 1_700_000_000.0}
 
 
-def test_cache_is_current_only_for_the_same_committed_stamp(tmp_path):
+def test_cache_is_current_only_for_the_same_stamp(tmp_path):
     cache_file = tmp_path / "cache.npz"
     assert not is_current(cache_file, STAMP)
     np.savez(cache_file, violations=np.zeros(3), **STAMP)
     assert is_current(cache_file, STAMP)
-    assert not is_current(cache_file, {**STAMP, "simulator_version": "def5678"})
+    assert not is_current(cache_file, {**STAMP, "code_hash": "88e01c4d2f6a"})
     assert not is_current(cache_file, {**STAMP, "slo_ttft_s": 1.6})
     assert not is_current(cache_file, {**STAMP, "trace_mtime_s": 1_700_000_100.0})
 
 
-def test_cache_built_from_uncommitted_code_is_never_current(tmp_path):
-    dirty = {**STAMP, "simulator_version": "abc1234-dirty"}
-    np.savez(tmp_path / "cache.npz", **dirty)
-    assert not is_current(tmp_path / "cache.npz", dirty)
+def test_code_hash_changes_only_when_a_file_changes(tmp_path):
+    files = (tmp_path / "simulator.py", tmp_path / "config.py")
+    for path in files:
+        path.write_text("x = 1\n")
+    before = code_hash(files)
+    assert code_hash(files) == before
+    files[1].write_text("x = 2\n")
+    assert code_hash(files) != before
 
+
+def test_cache_with_an_older_stamp_format_is_not_current(tmp_path):
+    np.savez(tmp_path / "cache.npz", simulator_version="abc1234", slo_ttft_s=1.52, trace_mtime_s=1_700_000_000.0)
+    assert not is_current(tmp_path / "cache.npz", STAMP)

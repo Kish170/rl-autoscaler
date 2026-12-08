@@ -64,7 +64,7 @@ def build(trace_name: str, time_scale: float, stamp: dict) -> None:
 def main():
     for trace_name, time_scale in VARIANTS:
         stamp = cache_stamp(trace_name)
-        print(f"{trace_name} ts{time_scale:g}: simulator {stamp['simulator_version']}, SLO {stamp['slo_ttft_s']} s")
+        print(f"{trace_name} ts{time_scale:g}: code {stamp['code_hash']}, SLO {stamp['slo_ttft_s']} s")
         if is_current(cache_path(trace_name, time_scale), stamp):
             print("  already current, skipped")
         else:
