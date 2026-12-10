@@ -1,6 +1,6 @@
 """Evaluate every policy on held-out days: reference rules, the oracle and every trained RL run
 
-    * Reference policies: the run_baselines.py set (static average and peak, default and tuned HPA)
+    * Reference policies: static fleets (average, best, peak) and the default, tuned and tuned one-replica HPA
     * Oracle: perfect-foresight plans (free jumps and one replica per decision) at every calibrated SLO weight and
       every SLO weight an agent was trained with; skipped if the fixed-fleet cache is missing or stale
     * Agents: every run found in --agent-dirs (files written by train_qlearning.py and train_ppo.py); PPO uses the
@@ -24,14 +24,15 @@ import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import torch
 from agents.ppo import PPOAgent
 from agents.qlearning import QLearningAgent, QLearningConfig
 from autoscaler.config import TEST_DAYS, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
+from autoscaler.evaluation import reference_policies, run_reference
 from autoscaler.fixed_fleet import load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas
 from autoscaler.trace import DAY_S
-from run_baselines import reference_policies, run_policy
 
 ORACLES = {"oracle": None, "oracle_pm1": 1}
 METRICS = ["slo_violation_rate", "p95_ttft_s", "replica_minutes", "churn", "worst_hour_violation_rate"]
@@ -60,7 +61,6 @@ def run_agent(trace, cfg: EnvConfig, run: dict, start_s: float) -> dict:
     """One episode from start_s with a trained agent acting greedily on the observation"""
     env = AutoscalerEnv(trace, cfg)
     if run["kind"] == "ppo":
-        import torch
         torch.set_num_threads(1)  # each worker runs a tiny network; extra threads only fight over cores
         agent = PPOAgent.load(run["stem"], env)
     else:
@@ -79,10 +79,10 @@ def run_job(trace, cfg: EnvConfig, kind: str, spec, start_s: float) -> dict:
     """Build the policy inside the worker (HPA policies hold lambdas, which do not pickle) and run one episode"""
     if kind == "reference":
         policy = next(p for p in reference_policies(cfg) if p.name == spec)
-        return run_policy(trace, cfg, policy, start_s)
+        return run_reference(trace, cfg, policy, start_s)
     if kind == "oracle":
         name, plan = spec
-        return run_policy(trace, cfg, OraclePolicy(plan, cold_start_intervals(cfg.sim), name), start_s)
+        return run_reference(trace, cfg, OraclePolicy(plan, cold_start_intervals(cfg.sim), name), start_s)
     return run_agent(trace, cfg, spec, start_s)
 
 
@@ -142,7 +142,7 @@ def main():
     print(f"running {len(jobs)} episodes")
     results = run_in_parallel(run_job, [job for _, job in jobs], args.trace)
     labels = {"trace": trace_name, "cold_start_s": cfg.sim.cold_start_s, "time_scale": args.time_scale}
-    # run_policy's own "policy" name is replaced by the label, which groups seeds and SLO weights
+    # the label names the policy, grouping seeds and SLO weights
     df = pd.DataFrame([{**result, **label, **labels} for (label, _), result in zip(jobs, results)])
 
     pd.set_option("display.width", 200)

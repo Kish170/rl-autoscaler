@@ -2,17 +2,16 @@
 import dataclasses
 import importlib.util
 import json
-import sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
 from agents.qlearning import QLearningAgent, QLearningConfig
 from autoscaler.config import EnvConfig
+from autoscaler.evaluation import reference_policies, run_reference
 from autoscaler.trace import load_trace
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS))  # evaluate.py imports run_baselines.py as a sibling, as it does when run directly
 spec = importlib.util.spec_from_file_location("evaluate", SCRIPTS / "evaluate.py")
 evaluate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluate)
@@ -58,4 +57,5 @@ def test_saved_qlearning_run_is_found_and_evaluated(trace, tmp_path):
 def test_reference_policy_runs_by_name(trace):
     cfg = short_cfg()
     row = evaluate.run_job(trace, cfg, "reference", "hpa_tuned", 0)
-    assert row["policy"] == "hpa_tuned" and row["requests"] > 0
+    hpa_tuned = next(p for p in reference_policies(cfg) if p.name == "hpa_tuned")
+    assert row == run_reference(trace, cfg, hpa_tuned, 0)
