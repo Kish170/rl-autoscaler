@@ -3,11 +3,14 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
-from agents.qlearning import HOLD, QLearningAgent
+from agents.qlearning import HOLD, QLearningAgent, QLearningConfig
 from autoscaler.config import EnvConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_PREFILL_BUSY, OBS_SIN_TOD, OBS_WARM, OBS_WARMING,
                             AutoscalerEnv)
 from autoscaler.trace import Trace
+
+# the hand calculations use these settings, whatever tune_qlearning.py has written to calibration
+HAND_SETTINGS = QLearningConfig(alpha=0.1, gamma=0.99, epsilon_start=1.0, epsilon_end=0.05, epsilon_decay_fraction=0.6)
 
 
 def make_obs(backlog_s=0.0, warm=4, warming=0, hour=12.5, busy=0.0) -> np.ndarray:
@@ -57,7 +60,7 @@ def test_replica_and_warming_axes():
 
 
 def test_update_matches_the_hand_calculation():
-    agent = QLearningAgent(SimConfig())
+    agent = QLearningAgent(SimConfig(), HAND_SETTINGS)
     agent.visits[1] = 1
     agent.q[1] = [-30.0, -10.0, -20.0]
     # target = -5 + 0.99 * (-10) = -14.9, and the entry moves 0.1 of the way from 0
@@ -69,7 +72,7 @@ def test_update_matches_the_hand_calculation():
 
 
 def test_update_bootstraps_from_the_greedy_action_not_an_untried_zero():
-    agent = QLearningAgent(SimConfig())
+    agent = QLearningAgent(SimConfig(), HAND_SETTINGS)
     agent.visits[1] = [0, 2, 3]
     agent.q[1] = [0.0, -40.0, -30.0]
     # remove was never tried, so the next state is worth its greedy action (add, -30), not 0
@@ -132,7 +135,7 @@ def test_save_and_load_round_trip(tmp_path):
 
 
 def test_epsilon_decays_over_the_first_60_percent():
-    agent = QLearningAgent(SimConfig())
+    agent = QLearningAgent(SimConfig(), HAND_SETTINGS)
     assert agent.epsilon(0, 200) == 1.0
     assert np.isclose(agent.epsilon(60, 200), 0.525)
     assert np.isclose(agent.epsilon(120, 200), 0.05)

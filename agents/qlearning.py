@@ -8,7 +8,7 @@
 import math
 from dataclasses import dataclass
 import numpy as np
-from autoscaler.config import SimConfig
+from autoscaler.config import SimConfig, calibrated
 from autoscaler.env import OBS_BACKLOG, OBS_COS_TOD, OBS_PREFILL_BUSY, OBS_SIN_TOD, OBS_WARM, OBS_WARMING
 
 BACKLOG_EDGES_T = (0.0, 0.25, 0.5, 1.0)
@@ -21,16 +21,16 @@ HOLD = 1
 
 @dataclass
 class QLearningConfig:
-    """Tabular Q-learning settings
+    """Tabular Q-learning settings; alpha, gamma and episodes come from scripts/tune_qlearning.py once it has run
 
     Epsilon falls linearly from epsilon_start to epsilon_end over the first epsilon_decay_fraction of the episodes, then stays at epsilon_end
     """
-    alpha: float = 0.1
-    gamma: float = 0.99
+    alpha: float = calibrated("qlearning", "alpha", 0.1)
+    gamma: float = calibrated("qlearning", "gamma", 0.99)
     epsilon_start: float = 1.0
     epsilon_end: float = 0.05
     epsilon_decay_fraction: float = 0.6
-    episodes: int = 200
+    episodes: int = calibrated("qlearning", "episodes", 200)
 
 
 class QLearningAgent:
