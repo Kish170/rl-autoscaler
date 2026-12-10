@@ -47,7 +47,7 @@ def test_saved_qlearning_run_is_found_and_evaluated(trace, tmp_path):
     (tmp_path / "qlearning_lam0.32_seed3_config.json").write_text(json.dumps(
         {"args": {"seed": 3}, "env": dataclasses.asdict(cfg), "qlearning": dataclasses.asdict(ql)}))
 
-    [run] = evaluate.find_agent_runs([str(tmp_path)])
+    [run] = evaluate.find_agent_runs([str(tmp_path)], cfg)
     assert (run["kind"], run["seed"], run["slo_weight"]) == ("qlearning", 3, 0.32)
     row = evaluate.run_job(trace, cfg, run["kind"], run, 0)
     assert row["requests"] > 0 and row["return"] < 0
@@ -59,3 +59,11 @@ def test_reference_policy_runs_by_name(trace):
     row = evaluate.run_job(trace, cfg, "reference", "hpa_tuned", 0)
     hpa_tuned = next(p for p in reference_policies(cfg) if p.name == "hpa_tuned")
     assert row == run_reference(trace, cfg, hpa_tuned, 0)
+
+
+def test_a_run_trained_with_other_fleet_limits_is_refused(tmp_path):
+    cfg = short_cfg()
+    trained = dataclasses.replace(cfg, sim=dataclasses.replace(cfg.sim, max_replicas=20))
+    (tmp_path / "ppo_lam0.1_seed0_config.json").write_text(json.dumps({"args": {"seed": 0}, "env": dataclasses.asdict(trained)}))
+    with pytest.raises(SystemExit, match="max_replicas"):
+        evaluate.find_agent_runs([str(tmp_path)], cfg)

@@ -29,12 +29,13 @@ from agents.ppo import PPOAgent
 from agents.qlearning import QLearningAgent, QLearningConfig
 from autoscaler.config import TEST_DAYS, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
-from autoscaler.evaluation import reference_policies, run_reference
+from autoscaler.evaluation import mismatched_settings, reference_policies, run_reference, stale_calibration_sections
 from autoscaler.fixed_fleet import load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas
 from autoscaler.trace import DAY_S
 
 ORACLES = {"oracle": None, "oracle_pm1": 1}
+AGENT_KINDS = ("qlearning", "ppo")
 METRICS = ["slo_violation_rate", "p95_ttft_s", "replica_minutes", "churn", "worst_hour_violation_rate"]
 
 
@@ -42,14 +43,22 @@ def with_slo_weight(cfg: EnvConfig, slo_weight: float) -> EnvConfig:
     return dataclasses.replace(cfg, reward=dataclasses.replace(cfg.reward, slo_weight=slo_weight))
 
 
-def find_agent_runs(agent_dirs: list[str]) -> list[dict]:
-    """Every training run in these directories, read from the config file each training script writes"""
+def find_agent_runs(agent_dirs: list[str], cfg: EnvConfig) -> list[dict]:
+    """Every training run in these directories, read from the config file each training script writes
+
+    Refuses a run of unknown kind or one trained with other simulator settings than cfg (apart from deliberate variants)
+    """
     runs = []
     for directory in agent_dirs:
         for config_file in sorted(Path(directory).glob("*_config.json")):
             run = json.loads(config_file.read_text())
             stem = str(config_file).removesuffix("_config.json")
             kind = Path(stem).name.split("_")[0]
+            if kind not in AGENT_KINDS:
+                raise SystemExit(f"{config_file.name}: unknown agent kind {kind!r}")
+            mismatched = mismatched_settings(run["env"], cfg)
+            if mismatched:
+                raise SystemExit(f"{config_file.name} was trained with different {', '.join(mismatched)}; retrain it")
             if kind == "ppo" and Path(f"{stem}_best.zip").exists():
                 stem += "_best"
             runs.append({"kind": kind, "stem": stem, "seed": run["args"]["seed"],
@@ -127,7 +136,10 @@ def main():
     trace_name = Path(args.trace).stem
     starts = [day * DAY_S for day in range(max(args.days) + 1)]
 
-    runs = find_agent_runs(args.agent_dirs)
+    stale = stale_calibration_sections(cfg)
+    if stale:
+        raise SystemExit(f"calibration sections {', '.join(stale)} are out of date; rerun the calibration scripts")
+    runs = find_agent_runs(args.agent_dirs, cfg)
     print(f"{len(runs)} agent runs found in {', '.join(args.agent_dirs)}")
     jobs = [({"policy": name, "slo_weight": np.nan, "seed": np.nan, "day": day}, (cfg, "reference", name, starts[day]))
             for day in args.days for name in [p.name for p in reference_policies(cfg)]]

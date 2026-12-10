@@ -1,8 +1,11 @@
 """Reference policy checks. Run with:  python -m pytest -q"""
+import dataclasses
 import numpy as np
 import pandas as pd
+from autoscaler import calibration
 from autoscaler.config import EnvConfig, calibrated
-from autoscaler.evaluation import reference_policies, run_reference
+from autoscaler.evaluation import mismatched_settings, reference_policies, run_reference, stale_calibration_sections
+from autoscaler.fixed_fleet import calibration_stamp
 from autoscaler.policies import StaticPolicy
 from autoscaler.trace import Trace
 
@@ -29,3 +32,25 @@ def test_static_fleet_is_warm_from_the_start():
     metrics = run_reference(trace, cfg, StaticPolicy(3), 0)
     assert metrics["churn"] == 0
     assert np.isclose(metrics["replica_minutes"], 3 * 60)
+
+
+def test_calibration_goes_stale_when_the_slo_changes(tmp_path, monkeypatch):
+    cfg = EnvConfig()
+    monkeypatch.setattr(calibration, "PATH", tmp_path / "calibration.json")
+    calibration.update("sizing", {"stamp": calibration_stamp(cfg.sim, with_fleet_limits=False)})
+    for section in ("hpa", "reward"):
+        calibration.update(section, {"stamp": calibration_stamp(cfg.sim)})
+    assert stale_calibration_sections(cfg) == []
+    cfg.sim.slo_ttft_s += 0.5
+    assert stale_calibration_sections(cfg) == ["sizing", "hpa", "reward"]
+
+
+def test_agent_settings_check_ignores_only_the_deliberate_variants():
+    cfg = EnvConfig()
+    trained = dataclasses.asdict(cfg)
+    trained["sim"]["cold_start_s"], trained["sim"]["service"]["time_scale"], trained["reward"]["slo_weight"] = 300, 1.25, 3.2
+    assert mismatched_settings(trained, cfg) == []
+    trained["sim"]["max_replicas"] = 20
+    trained["sim"]["service"]["prefill_c1_s"] += 1e-6
+    trained["reward"]["churn_weight"] = 1.0
+    assert mismatched_settings(trained, cfg) == ["sim.max_replicas", "sim.service.prefill_c1_s", "reward.churn_weight"]
