@@ -2,8 +2,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from agents.ppo import PPOAgent, make_model, make_vec_env, save
-from autoscaler.config import EnvConfig, PPOConfig
+from agents.ppo import PPOAgent, PPOConfig, make_model, make_vec_env, save
+from autoscaler.config import EnvConfig
 from autoscaler.env import AutoscalerEnv
 from autoscaler.trace import load_trace
 
@@ -31,7 +31,7 @@ def short_cfg() -> EnvConfig:
 
 def test_saved_model_loads_with_frozen_normalization(trace_path, tmp_path):
     cfg, ppo = short_cfg(), PPOConfig(n_steps=64, batch_size=64, n_epochs=1)
-    venv = make_vec_env(trace_path, cfg, [0], n_envs=2, seed=0, gamma=ppo.gamma, subprocess=False)
+    venv = make_vec_env(trace_path, cfg, [0], n_envs=2, gamma=ppo.gamma, subprocess=False)
     model = make_model(venv, ppo, seed=0)
     model.learn(256)
     save(model, venv, tmp_path / "ppo")
@@ -50,7 +50,7 @@ def test_saved_model_loads_with_frozen_normalization(trace_path, tmp_path):
 
 def test_act_does_not_update_the_stats(trace_path, tmp_path):
     cfg, ppo = short_cfg(), PPOConfig(n_steps=64, batch_size=64, n_epochs=1)
-    venv = make_vec_env(trace_path, cfg, [0], n_envs=1, seed=0, gamma=ppo.gamma, subprocess=False)
+    venv = make_vec_env(trace_path, cfg, [0], n_envs=1, gamma=ppo.gamma, subprocess=False)
     model = make_model(venv, ppo, seed=0)
     model.learn(64)
     save(model, venv, tmp_path / "ppo")
