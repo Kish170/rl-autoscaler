@@ -123,5 +123,35 @@
       "max_replicas": 28,
       "initial_replicas": 8
     }
+  },
+  "qlearning": {
+    "gamma": 0.97,
+    "alpha": 0.2,
+    "episodes": 500,
+    "slo_weight": 0.1,
+    "seeds": [
+      0,
+      1
+    ],
+    "validation_day": 4,
+    "gammas_searched": [
+      0.97,
+      0.99
+    ],
+    "alphas_searched": [
+      0.1,
+      0.2
+    ],
+    "episodes_searched": [
+      300,
+      500
+    ],
+    "stamp": {
+      "code_hash": "3699dc5519d4",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8,
+      "agent_code_hash": "68ddf79b4455"
+    }
   }
 }
