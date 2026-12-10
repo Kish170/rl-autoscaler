@@ -32,6 +32,20 @@ def run_policy(trace, cfg: EnvConfig, policy, start_s: float) -> dict:
     return {"policy": policy.name, "start_s": start_s, "return": total_reward, **info["episode_metrics"]}
 
 
+def reference_policies(cfg: EnvConfig) -> list:
+    """Static average and peak, default HPA, tuned HPA and tuned HPA limited to one replica per decision"""
+    delta_t = cfg.sim.decision_interval_s
+    tuned = dict(metric=calibrated("hpa", "metric", "prefill_busy"), target=calibrated("hpa", "target", 0.8),
+                 stabilization_s=calibrated("hpa", "stabilization_s", 300), decision_interval_s=delta_t)
+    return [
+        StaticPolicy(cfg.sim.initial_replicas),
+        StaticPolicy(cfg.sim.max_replicas),
+        HPAPolicy("prefill_busy", target=0.8, decision_interval_s=delta_t, name="hpa_default"),
+        HPAPolicy(**tuned, name="hpa_tuned"),
+        HPAPolicy(**tuned, max_step=1, name="hpa_tuned_pm1"),
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("trace")
@@ -54,17 +68,7 @@ def main():
     cfg.sim.service.time_scale = args.time_scale
 
     starts = trace.day_starts() or [0]
-    delta_t = cfg.sim.decision_interval_s
-    tuned = dict(metric=calibrated("hpa", "metric", "prefill_busy"), target=calibrated("hpa", "target", 0.8),
-                 stabilization_s=calibrated("hpa", "stabilization_s", 300), decision_interval_s=delta_t)
-    policies = [
-        StaticPolicy(cfg.sim.initial_replicas),
-        StaticPolicy(cfg.sim.max_replicas),
-        HPAPolicy("prefill_busy", target=0.8, decision_interval_s=delta_t, name="hpa_default"),
-        HPAPolicy(**tuned, name="hpa_tuned"),
-        HPAPolicy(**tuned, max_step=1, name="hpa_tuned_pm1"),
-    ]
-
+    policies = reference_policies(cfg)
     rows = [run_policy(trace, cfg, pol, starts[d]) for d in args.days for pol in policies]
     df = pd.DataFrame(rows)
     summary = df.groupby("policy").mean(numeric_only=True).drop(columns="start_s")
