@@ -14,12 +14,14 @@
 
 Usage:
     * python scripts/evaluate.py data/processed/code.parquet
-    * python scripts/evaluate.py data/processed/conv.parquet --out results/eval_conv.csv   (RQ3 transfer)
+    * python scripts/evaluate.py data/processed/conv.parquet --out results/eval_conv.csv   (RQ3 transfer, weekdays)
+    * python scripts/evaluate.py data/processed/conv.parquet --days 0 6 --out results/eval_conv_weekend.csv
     * python scripts/evaluate.py data/processed/code.parquet --cold-start 300 --out results/eval_cold300.csv
     * python scripts/evaluate.py data/processed/code.parquet --time-scale 1.25 --out results/eval_ts1.25.csv
 
 Notes:
-    * --days are 0-based and default to the test days
+    * --days are 0-based; they default to the code trace's test days, and for any other trace (the transfer test) to
+      all of its weekdays; its weekend days are a separate run
     * Writes one row per policy, seed and day to --out; the main table goes to <out>_summary.csv and the per-day
       breakdown to <out>_per_day.csv
 """
@@ -39,9 +41,10 @@ from autoscaler.evaluation import (HPA_CURVE, METRICS, headline_rows, hpa_curve_
                                    reference_policies, run_reference, stale_calibration_sections, summarize)
 from autoscaler.fixed_fleet import calibration_stamp, load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas
-from autoscaler.trace import DAY_S
+from autoscaler.trace import DAY_S, Trace, load_trace_compact
 
 ORACLES = {"oracle": None, "oracle_pm1": 1}
+REPO = Path(__file__).resolve().parents[1]
 AGENT_KINDS = ("qlearning", "ppo")
 
 
@@ -125,15 +128,28 @@ def oracle_jobs(trace_name: str, cfg: EnvConfig, days: list[int], starts: list[i
     return jobs
 
 
+def is_validation_run(trace_name: str, days: list[int]) -> bool:
+    """Whether these days include the code trace's validation day, whose results only choose and are not results"""
+    return trace_name == "code" and VALIDATION_DAY in days
+
+
+def default_days(trace_name: str, trace: Trace) -> list[int]:
+    """The code trace's test days; for any other trace (the transfer test), every weekday it covers"""
+    if trace_name == "code":
+        return list(TEST_DAYS)
+    return [day for day, start in enumerate(trace.day_starts()) if not trace.is_weekend(start)]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("trace")
-    parser.add_argument("--days", type=int, nargs="+", default=list(TEST_DAYS))
-    parser.add_argument("--agent-dirs", nargs="+", default=["results/qlearning", "results/ppo"])
+    parser.add_argument("--days", type=int, nargs="+", help="0-based days (default: see Notes)")
+    parser.add_argument("--agent-dirs", nargs="+", default=[str(REPO / "results" / "qlearning"),
+                                                            str(REPO / "results" / "ppo")])
     parser.add_argument("--cold-start", type=int, default=None)
     parser.add_argument("--time-scale", type=float, default=1.0, help="multiply all service times (robustness: 0.75 / 1.25)")
     parser.add_argument("--no-oracle", action="store_true")
-    parser.add_argument("--out", default="results/eval.csv")
+    parser.add_argument("--out", default=str(REPO / "results" / "eval.csv"))
     args = parser.parse_args()
 
     cfg = EnvConfig()
@@ -141,6 +157,10 @@ def main():
         cfg.sim.cold_start_s = args.cold_start
     cfg.sim.service.time_scale = args.time_scale
     trace_name = Path(args.trace).stem
+    trace = load_trace_compact(args.trace)
+    args.days = args.days or default_days(trace_name, trace)
+    if min(args.days) < 0 or max(args.days) >= len(trace.day_starts()):
+        raise SystemExit(f"{trace_name} covers days 0-{len(trace.day_starts()) - 1}")
     starts = [day * DAY_S for day in range(max(args.days) + 1)]
 
     stale = stale_calibration_sections(cfg)
@@ -174,7 +194,7 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(out, index=False)
     print(f"\nper-episode results -> {out}")
-    if VALIDATION_DAY not in args.days:
+    if not is_validation_run(trace_name, args.days):
         write_main_table(df, cfg, runs, out)
 
 

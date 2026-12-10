@@ -11,7 +11,7 @@ from autoscaler import calibration
 from autoscaler.config import EnvConfig
 from autoscaler.evaluation import METRICS, reference_policies, run_reference
 from autoscaler.fixed_fleet import calibration_stamp
-from autoscaler.trace import load_trace
+from autoscaler.trace import DAY_S, Trace, load_trace
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
 spec = importlib.util.spec_from_file_location("evaluate", SCRIPTS / "evaluate.py")
@@ -90,3 +90,17 @@ def test_main_table_needs_a_current_headline_section(tmp_path, monkeypatch, caps
     cfg.sim.slo_ttft_s += 0.5
     with pytest.raises(SystemExit, match="out of date"):
         evaluate.write_main_table(rows, cfg, runs, out)
+
+
+def test_transfer_traces_default_to_their_weekdays():
+    # three days from a Friday: only day 0 is a weekday; the code trace always defaults to its test days
+    t = np.array([10.0, DAY_S + 10.0, 2 * DAY_S + 10.0])
+    trace = Trace(pd.Timestamp("2024-05-10", tz="UTC"), t, np.full(3, 500), np.full(3, 5))
+    assert evaluate.default_days("conv", trace) == [0]
+    assert evaluate.default_days("code", trace) == [5, 6]
+
+
+def test_only_the_code_traces_validation_day_skips_the_main_table():
+    assert evaluate.is_validation_run("code", [4])
+    assert not evaluate.is_validation_run("code", [5, 6])
+    assert not evaluate.is_validation_run("conv", [1, 2, 3, 4, 5])
