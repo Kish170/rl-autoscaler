@@ -31,7 +31,11 @@
       1,
       2,
       3
-    ]
+    ],
+    "stamp": {
+      "code_hash": "ac3999f7a8e8",
+      "slo_ttft_s": 1.52
+    }
   },
   "hpa": {
     "metric": "prefill_busy",
@@ -69,7 +73,13 @@
       2,
       3
     ],
-    "validation_day": 4
+    "validation_day": 4,
+    "stamp": {
+      "code_hash": "ac3999f7a8e8",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8
+    }
   },
   "reward": {
     "slo_weights": [
@@ -106,6 +116,12 @@
       1,
       2,
       3
-    ]
+    ],
+    "stamp": {
+      "code_hash": "ac3999f7a8e8",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8
+    }
   }
 }
