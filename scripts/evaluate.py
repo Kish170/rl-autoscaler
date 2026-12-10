@@ -38,7 +38,8 @@ from autoscaler import calibration
 from autoscaler.config import TEST_DAYS, VALIDATION_DAY, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
 from autoscaler.evaluation import (HPA_CURVE, METRICS, headline_rows, hpa_curve_policies, mismatched_settings, per_day,
-                                   reference_policies, run_reference, stale_calibration_sections, summarize)
+                                   reference_policies, run_reference, stale_calibration_sections, summarize,
+                                   with_slo_weight)
 from autoscaler.fixed_fleet import calibration_stamp, load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas
 from autoscaler.trace import DAY_S, Trace, load_trace_compact
@@ -46,10 +47,6 @@ from autoscaler.trace import DAY_S, Trace, load_trace_compact
 ORACLES = {"oracle": None, "oracle_pm1": 1}
 REPO = Path(__file__).resolve().parents[1]
 AGENT_KINDS = ("qlearning", "ppo")
-
-
-def with_slo_weight(cfg: EnvConfig, slo_weight: float) -> EnvConfig:
-    return dataclasses.replace(cfg, reward=dataclasses.replace(cfg.reward, slo_weight=slo_weight))
 
 
 def find_agent_runs(agent_dirs: list[str], cfg: EnvConfig) -> list[dict]:

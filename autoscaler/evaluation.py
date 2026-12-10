@@ -61,6 +61,11 @@ def hpa_curve_policies(cfg: EnvConfig) -> list[HPAPolicy]:
                       name=f"{HPA_CURVE}_{target:g}") for target in targets]
 
 
+def with_slo_weight(cfg: EnvConfig, slo_weight: float) -> EnvConfig:
+    """The same setup with another SLO weight in the reward"""
+    return dataclasses.replace(cfg, reward=dataclasses.replace(cfg.reward, slo_weight=slo_weight))
+
+
 def run_reference(trace: Trace, cfg: EnvConfig, policy, start_s: float) -> dict:
     """One episode from start_s under a policy that reads the simulator (a reference policy or the oracle)"""
     if isinstance(policy, StaticPolicy):
