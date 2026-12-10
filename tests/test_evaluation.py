@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 from autoscaler import calibration
 from autoscaler.config import EnvConfig, calibrated
-from autoscaler.evaluation import (METRICS, headline_rows, mismatched_settings, per_day, reference_policies,
-                                   run_reference, stale_calibration_sections, summarize)
+from autoscaler.evaluation import (HPA_CURVE, METRICS, headline_rows, hpa_curve_policies, mismatched_settings, per_day,
+                                   reference_policies, run_reference, stale_calibration_sections, summarize)
 from autoscaler.fixed_fleet import calibration_stamp
 from autoscaler.policies import StaticPolicy
 from autoscaler.trace import Trace
@@ -65,7 +65,8 @@ def result_rows(rows) -> pd.DataFrame:
 
 def test_headline_rows_keep_reference_policies_and_each_family_at_its_weight():
     rows = result_rows([("hpa_tuned", np.nan, np.nan, 5, 0.02), ("ppo", 0.1, 0, 5, 0.03), ("ppo", 1.0, 0, 5, 0.01),
-                        ("oracle", 0.032, np.nan, 5, 0.004), ("oracle", 0.1, np.nan, 5, 0.001)])
+                        ("oracle", 0.032, np.nan, 5, 0.004), ("oracle", 0.1, np.nan, 5, 0.001),
+                        (HPA_CURVE, np.nan, np.nan, 5, 0.05)])
     kept = headline_rows(rows, {"ppo": 0.1, "oracle": 0.032})
     assert list(zip(kept.family, kept.slo_weight.fillna(-1))) == [("hpa_tuned", -1), ("ppo", 0.1), ("oracle", 0.032)]
 
@@ -83,3 +84,12 @@ def test_summary_averages_each_seed_over_the_days_before_the_interval():
     assert np.isclose(summary.loc["hpa_tuned", "slo_violation_rate"], 0.02)
     assert np.isnan(summary.loc["hpa_tuned", "slo_violation_rate_ci95"])
     assert np.isclose(per_day(rows).loc[("ppo", 5), "slo_violation_rate"], 0.04)
+
+
+def test_hpa_curve_covers_every_searched_target_with_the_tuned_window():
+    cfg = EnvConfig()
+    curve = hpa_curve_policies(cfg)
+    metric = calibrated("hpa", "metric", None)
+    assert [policy.target for policy in curve] == calibrated("hpa", "targets_searched", None)[metric]
+    assert {policy.window for policy in curve} == {calibrated("hpa", "stabilization_s", None) // cfg.sim.decision_interval_s}
+    assert all(policy.name.startswith(HPA_CURVE) for policy in curve)

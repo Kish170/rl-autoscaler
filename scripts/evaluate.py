@@ -1,6 +1,7 @@
 """Evaluate every policy on held-out days: reference rules, the oracle and every trained RL run
 
-    * Reference policies: static fleets (average, best, peak) and the default, tuned and tuned one-replica HPA
+    * Reference policies: static fleets (average, best, peak) and the default, tuned and tuned one-replica HPA,
+      plus the tuned HPA at every target its tuning searched, for the trade-off curves
     * Oracle: perfect-foresight plans (free jumps and one replica per decision) at every calibrated SLO weight and
       every SLO weight an agent was trained with; skipped if the fixed-fleet cache is missing or stale
     * Agents: every run found in --agent-dirs (files written by train_qlearning.py and train_ppo.py); PPO uses the
@@ -34,8 +35,8 @@ from agents.qlearning import QLearningAgent, QLearningConfig
 from autoscaler import calibration
 from autoscaler.config import TEST_DAYS, VALIDATION_DAY, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
-from autoscaler.evaluation import (METRICS, headline_rows, mismatched_settings, per_day, reference_policies,
-                                   run_reference, stale_calibration_sections, summarize)
+from autoscaler.evaluation import (HPA_CURVE, METRICS, headline_rows, hpa_curve_policies, mismatched_settings, per_day,
+                                   reference_policies, run_reference, stale_calibration_sections, summarize)
 from autoscaler.fixed_fleet import calibration_stamp, load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas
 from autoscaler.trace import DAY_S
@@ -92,7 +93,7 @@ def run_agent(trace, cfg: EnvConfig, run: dict, start_s: float) -> dict:
 def run_job(trace, cfg: EnvConfig, kind: str, spec, start_s: float) -> dict:
     """Build the policy inside the worker (HPA policies hold lambdas, which do not pickle) and run one episode"""
     if kind == "reference":
-        policy = next(p for p in reference_policies(cfg) if p.name == spec)
+        policy = next(p for p in reference_policies(cfg) + hpa_curve_policies(cfg) if p.name == spec)
         return run_reference(trace, cfg, policy, start_s)
     if kind == "oracle":
         name, plan = spec
@@ -150,6 +151,9 @@ def main():
     jobs = [({"policy": name, "family": name, "slo_weight": np.nan, "seed": np.nan, "day": day},
              (cfg, "reference", name, starts[day]))
             for day in args.days for name in [p.name for p in reference_policies(cfg)]]
+    jobs += [({"policy": policy.name, "family": HPA_CURVE, "hpa_target": policy.target, "slo_weight": np.nan,
+               "seed": np.nan, "day": day}, (cfg, "reference", policy.name, starts[day]))
+             for day in args.days for policy in hpa_curve_policies(cfg)]
     jobs += [({"policy": f"{run['kind']}_lam{run['slo_weight']:g}", "family": run["kind"],
                "slo_weight": run["slo_weight"], "seed": run["seed"], "day": day, "run": Path(run["stem"]).name},
               (with_slo_weight(cfg, run["slo_weight"]), run["kind"], run, starts[day]))

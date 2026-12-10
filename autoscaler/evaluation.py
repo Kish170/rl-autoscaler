@@ -3,6 +3,7 @@
     * Static fleets sized for the average weekday, the whole training day and its worst hour
     * The Kubernetes HPA rule with default settings, tuned for this workload, and tuned but limited to one replica
       per decision like the RL agents
+    * For the trade-off curves, the tuned HPA at every target its tuning searched
     * Every reference policy runs through AutoscalerEnv.run_day, so it is scored exactly like the RL agents
     * Checks that the calibration and every trained agent match the setup being evaluated
     * Summarizes results with the training seed as the unit: each seed is averaged over the days first, then the
@@ -24,6 +25,7 @@ METRICS = ["slo_violation_rate", "worst_hour_violation_rate", "p95_ttft_s", "p95
 # two-sided 95% Student-t critical values by degrees of freedom: with 3-5 seeds a normal approximation is too narrow
 T_CRITICAL_95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
 DEFAULT_HPA = {"metric": "prefill_busy", "target": 0.8, "stabilization_s": 300}
+HPA_CURVE = "hpa_curve"
 VARIANT_SETTINGS = ("sim.cold_start_s", "sim.service.time_scale", "reward.slo_weight")
 
 
@@ -47,6 +49,16 @@ def reference_policies(cfg: EnvConfig) -> list:
         HPAPolicy(**tuned, decision_interval_s=delta_t, name="hpa_tuned"),
         HPAPolicy(**tuned, decision_interval_s=delta_t, max_step=1, name="hpa_tuned_pm1"),
     ]
+
+
+def hpa_curve_policies(cfg: EnvConfig) -> list[HPAPolicy]:
+    """The tuned HPA (its metric and scale-down window) at every target the tuning searched"""
+    metric, window_s = calibrated("hpa", "metric", None), calibrated("hpa", "stabilization_s", None)
+    targets = calibrated("hpa", "targets_searched", {}).get(metric)
+    if targets is None:
+        raise RuntimeError("the hpa calibration section has no searched targets; rerun scripts/tune_hpa.py")
+    return [HPAPolicy(metric, target, stabilization_s=window_s, decision_interval_s=cfg.sim.decision_interval_s,
+                      name=f"{HPA_CURVE}_{target:g}") for target in targets]
 
 
 def run_reference(trace: Trace, cfg: EnvConfig, policy, start_s: float) -> dict:
@@ -84,7 +96,8 @@ def mismatched_settings(trained_env: dict, cfg: EnvConfig) -> list[str]:
 
 def headline_rows(rows: pd.DataFrame, headline_weights: dict[str, float]) -> pd.DataFrame:
     """The reference policies' rows plus each agent's and oracle's rows at its headline SLO weight"""
-    return rows[rows.slo_weight.isna() | (rows.family.map(headline_weights) == rows.slo_weight)]
+    reference = rows.slo_weight.isna() & (rows.family != HPA_CURVE)
+    return rows[reference | (rows.family.map(headline_weights) == rows.slo_weight)]
 
 
 def summarize(rows: pd.DataFrame) -> pd.DataFrame:
