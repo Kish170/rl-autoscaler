@@ -153,5 +153,89 @@
       "initial_replicas": 8,
       "agent_code_hash": "68ddf79b4455"
     }
+  },
+  "headline": {
+    "slo_weights": {
+      "oracle": 0.032,
+      "oracle_pm1": 0.032,
+      "ppo": 0.032,
+      "qlearning": 1.0
+    },
+    "meets_slo_on_validation_day": {
+      "oracle": true,
+      "oracle_pm1": true,
+      "ppo": true,
+      "qlearning": true
+    },
+    "runs": [
+      "ppo_lam0.01_seed0_best",
+      "ppo_lam0.01_seed1_best",
+      "ppo_lam0.01_seed2_best",
+      "ppo_lam0.032_seed0_best",
+      "ppo_lam0.032_seed1_best",
+      "ppo_lam0.032_seed2_best",
+      "ppo_lam0.1_seed0_best",
+      "ppo_lam0.1_seed1_best",
+      "ppo_lam0.1_seed2_best",
+      "ppo_lam0.32_seed0_best",
+      "ppo_lam0.32_seed1_best",
+      "ppo_lam0.32_seed2_best",
+      "ppo_lam1_seed0_best",
+      "ppo_lam1_seed1_best",
+      "ppo_lam1_seed2_best",
+      "ppo_lam3.2_seed0_best",
+      "ppo_lam3.2_seed1_best",
+      "ppo_lam3.2_seed2_best",
+      "qlearning_lam0.01_seed0",
+      "qlearning_lam0.01_seed1",
+      "qlearning_lam0.01_seed2",
+      "qlearning_lam0.032_seed0",
+      "qlearning_lam0.032_seed1",
+      "qlearning_lam0.032_seed2",
+      "qlearning_lam0.1_seed0",
+      "qlearning_lam0.1_seed1",
+      "qlearning_lam0.1_seed2",
+      "qlearning_lam0.32_seed0",
+      "qlearning_lam0.32_seed1",
+      "qlearning_lam0.32_seed2",
+      "qlearning_lam1_seed0",
+      "qlearning_lam1_seed1",
+      "qlearning_lam1_seed2",
+      "qlearning_lam3.2_seed0",
+      "qlearning_lam3.2_seed1",
+      "qlearning_lam3.2_seed2"
+    ],
+    "validation_day": 4,
+    "stamp": {
+      "code_hash": "3699dc5519d4",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8
+    }
+  },
+  "ppo": {
+    "learning_rate": 0.0003,
+    "n_steps": 512,
+    "slo_weight": 0.1,
+    "seeds": [
+      0,
+      1
+    ],
+    "validation_day": 4,
+    "learning_rates_searched": [
+      0.0001,
+      0.0003
+    ],
+    "n_steps_searched": [
+      512,
+      2048
+    ],
+    "stamp": {
+      "code_hash": "3699dc5519d4",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8,
+      "agent_code_hash": "54ebd40bfb46"
+    }
   }
 }
