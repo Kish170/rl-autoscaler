@@ -4,6 +4,7 @@
       as it does for the RL agents' settings
     * SLO weights (lambda) for the RL agents and trade-off curves: the range over which the oracle goes from
       mostly late to almost never late
+    * RL agents' training settings: the best mean return over seeds on the validation day
 """
 from collections.abc import Sequence
 import numpy as np
@@ -48,3 +49,11 @@ def pick_slo_weights(mean_rate: pd.Series, worst_rate: pd.Series, most_late: flo
     if low >= high:
         raise ValueError("the violation rate falls from most_late to fewest_late within one grid step; refine the grid")
     return [float(f"{weight:.2g}") for weight in np.geomspace(low, high, count)]
+
+
+def pick_best_validation_return(runs: pd.DataFrame, setting_columns: list[str]):
+    """Settings with the highest validation-day return, averaged over training seeds
+
+    runs has one row per (settings, seed) with the validation-day "return"
+    """
+    return runs.groupby(setting_columns)["return"].mean().idxmax()

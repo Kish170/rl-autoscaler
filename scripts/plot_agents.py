@@ -1,14 +1,14 @@
 """Plot the RL agents' figures from the training outputs in results/
 
-Figures (written to --out-dir as PNG):
+Figures (written to results/figures as PNG):
     * qlearning_curve_lam<lambda>.png: Q-learning return per episode, one thin line per seed (10-episode rolling mean) and their mean
     * ppo_curve_lam<lambda>.png: PPO validation-day return per evaluation, one thin line per seed and their mean
-    * qlearning_action_map_lam<lambda>_seed<seed>.png: greedy action per state on weekdays, rows = warming flag, panels = time of day
+    * qlearning_action_map_lam<lambda>_seed<seed>.png: greedy action per state with no replica warming, rows = prefill busy level, panels = time of day
     * qlearning_visits_lam<lambda>_seed<seed>.png: visit counts for the same states, log scale
 
 Usage:
-    * python scripts/plot_agents.py --slo-weight 0.05
-    * python scripts/plot_agents.py --slo-weight 0.05 --seed 2 --results results --out-dir results/figures
+    * python scripts/plot_agents.py --slo-weight 0.1
+    * python scripts/plot_agents.py --slo-weight 0.1 --seed 2
 
 Notes:
     * Reads the files written by train_qlearning.py and train_ppo.py; missing agents are skipped with a message
@@ -25,9 +25,11 @@ import pandas as pd
 from matplotlib.colors import ListedColormap, LogNorm
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from agents.qlearning import N_TIME_BUCKETS, QLearningAgent
-from autoscaler.config import QLearningConfig, SimConfig
+from agents.qlearning import BUSY_EDGES, N_TIME_BUCKETS, QLearningAgent, QLearningConfig
+from autoscaler.config import SimConfig
 
+REPO = Path(__file__).resolve().parents[1]
+RESULTS = REPO / "results"
 SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
 INK_MUTED = "#52514e"
@@ -38,6 +40,8 @@ MEAN_LINE = "#1c5cab"
 ACTION_COLORS = ("#e34948", "#d4d3cd", "#2a78d6")
 ACTION_MARKS = ("−", "=", "+")
 BACKLOG_LABELS = ("0", "≤¼T", "≤½T", "≤T", ">T")
+BUSY_LABELS = (f"busy ≤ {BUSY_EDGES[0]:g}", *(f"busy {lo:g}-{hi:g}" for lo, hi in zip(BUSY_EDGES, BUSY_EDGES[1:])),
+               f"busy > {BUSY_EDGES[-1]:g}")
 
 
 def style(ax, title: str, xlabel: str, ylabel: str):
@@ -78,15 +82,16 @@ def load_qlearning(stem: Path) -> QLearningAgent:
     return agent
 
 
-def state_grids(agent: QLearningAgent, warming: int) -> tuple[np.ndarray, np.ndarray]:
-    """Greedy action and visit count per (time bucket, warm replicas, backlog bin), weekdays only; action -1 = unvisited"""
+def state_grids(agent: QLearningAgent, busy: int) -> tuple[np.ndarray, np.ndarray]:
+    """Greedy action and visit count per (time bucket, warm replicas, backlog bin) at one busy level with no replica warming;
+    action -1 = unvisited"""
     n_backlog, n_warm = agent.state_shape[0], agent.state_shape[1]
     actions = np.full((N_TIME_BUCKETS, n_warm, n_backlog), -1)
     visits = np.zeros((N_TIME_BUCKETS, n_warm, n_backlog), dtype=np.int64)
     for t in range(N_TIME_BUCKETS):
         for w in range(n_warm):
             for b in range(n_backlog):
-                s = int(np.ravel_multi_index((b, w, t, warming, 0), agent.state_shape))
+                s = int(np.ravel_multi_index((b, w, t, 0, busy), agent.state_shape))
                 visits[t, w, b] = agent.visits[s].sum()
                 if visits[t, w, b]:
                     actions[t, w, b] = agent.greedy_action(s)
@@ -109,11 +114,11 @@ def panel_axes(ax, n_warm: int, show_y: bool):
 
 def plot_action_map(agent: QLearningAgent, title: str, out: Path):
     n_warm = agent.state_shape[1]
-    fig, axes = plt.subplots(2, N_TIME_BUCKETS, figsize=(13, 8), facecolor=SURFACE, sharey=True)
+    fig, axes = plt.subplots(len(BUSY_LABELS), N_TIME_BUCKETS, figsize=(13, 14), facecolor=SURFACE, sharey=True)
     cmap = ListedColormap(ACTION_COLORS)
     hours = 24 // N_TIME_BUCKETS
-    for row, warming in enumerate((0, 1)):
-        actions, _ = state_grids(agent, warming)
+    for row, busy_label in enumerate(BUSY_LABELS):
+        actions, _ = state_grids(agent, busy=row)
         for t in range(N_TIME_BUCKETS):
             ax = axes[row, t]
             ax.set_facecolor(SURFACE)
@@ -128,8 +133,7 @@ def plot_action_map(agent: QLearningAgent, title: str, out: Path):
                         ax.text(b, w, ACTION_MARKS[a], ha="center", va="center", fontsize=7, color=INK)
             panel_axes(ax, n_warm, show_y=(t == 0))
             ax.set_title(f"{t * hours:02d}–{(t + 1) * hours:02d} UTC", fontsize=9, color=INK)
-        axes[row, 0].set_ylabel(("no replica warming" if warming == 0 else "replica warming") + "\nwarm replicas",
-                                color=INK_MUTED)
+        axes[row, 0].set_ylabel(f"{busy_label}\nwarm replicas", color=INK_MUTED)
     fig.supxlabel("prefill backlog (T = TTFT SLO)", color=INK_MUTED)
     fig.suptitle(title, x=0.01, ha="left", color=INK)
     legend = [Patch(facecolor=c, label=f"{m}  {name}") for c, m, name in zip(ACTION_COLORS, ACTION_MARKS, ("remove", "hold", "add"))]
@@ -142,12 +146,12 @@ def plot_action_map(agent: QLearningAgent, title: str, out: Path):
 
 def plot_visits(agent: QLearningAgent, title: str, out: Path):
     n_warm = agent.state_shape[1]
-    grids = [state_grids(agent, warming)[1] for warming in (0, 1)]
+    grids = [state_grids(agent, busy=row)[1] for row in range(len(BUSY_LABELS))]
     top = max(int(g.max()) for g in grids)
     if top == 0:
         print(f"no visits recorded, skipping {out.name}")
         return
-    fig, axes = plt.subplots(2, N_TIME_BUCKETS, figsize=(14.5, 8), facecolor=SURFACE, sharey=True)
+    fig, axes = plt.subplots(len(BUSY_LABELS), N_TIME_BUCKETS, figsize=(14.5, 14), facecolor=SURFACE, sharey=True)
     cmap = plt.get_cmap("Blues").with_extremes(bad=SURFACE)
     norm = LogNorm(vmin=1, vmax=max(top, 2))
     hours = 24 // N_TIME_BUCKETS
@@ -159,8 +163,7 @@ def plot_visits(agent: QLearningAgent, title: str, out: Path):
             image = ax.imshow(np.ma.masked_equal(visits[t], 0), cmap=cmap, norm=norm, origin="lower", aspect="auto")
             panel_axes(ax, n_warm, show_y=(t == 0))
             ax.set_title(f"{t * hours:02d}–{(t + 1) * hours:02d} UTC", fontsize=9, color=INK)
-        axes[row, 0].set_ylabel(("no replica warming" if row == 0 else "replica warming") + "\nwarm replicas",
-                                color=INK_MUTED)
+        axes[row, 0].set_ylabel(f"{BUSY_LABELS[row]}\nwarm replicas", color=INK_MUTED)
     fig.supxlabel("prefill backlog (T = TTFT SLO)", color=INK_MUTED)
     fig.suptitle(title, x=0.01, ha="left", color=INK)
     bar = fig.colorbar(image, ax=axes, shrink=0.6, fraction=0.02, pad=0.02, label="visits (log scale)")
@@ -184,11 +187,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--slo-weight", type=float, required=True, help="lambda of the runs to plot")
     parser.add_argument("--seed", type=int, default=0, help="seed whose Q-table is drawn")
-    parser.add_argument("--results", default="results")
-    parser.add_argument("--out-dir", default="results/figures")
     args = parser.parse_args()
 
-    results, out = Path(args.results), Path(args.out_dir)
+    results, out = RESULTS, RESULTS / "figures"
     out.mkdir(parents=True, exist_ok=True)
     lam = f"{args.slo_weight:g}"
 
@@ -211,9 +212,9 @@ def main():
     if Path(f"{stem}_q.npy").exists():
         agent = load_qlearning(stem)
         name = f"lam{lam}_seed{args.seed}"
-        plot_action_map(agent, f"Q-learning greedy action on weekdays, λ = {lam}, seed {args.seed}",
+        plot_action_map(agent, f"Q-learning greedy action with no replica warming, λ = {lam}, seed {args.seed}",
                         out / f"qlearning_action_map_{name}.png")
-        plot_visits(agent, f"Q-learning state visits on weekdays, λ = {lam}, seed {args.seed}",
+        plot_visits(agent, f"Q-learning state visits with no replica warming, λ = {lam}, seed {args.seed}",
                     out / f"qlearning_visits_{name}.png")
     else:
         print(f"no Q-table at {stem}_q.npy")

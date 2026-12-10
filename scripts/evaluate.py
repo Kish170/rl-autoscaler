@@ -25,8 +25,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from agents.ppo import PPOAgent
-from agents.qlearning import QLearningAgent
-from autoscaler.config import TEST_DAYS, EnvConfig, QLearningConfig, calibrated
+from agents.qlearning import QLearningAgent, QLearningConfig
+from autoscaler.config import TEST_DAYS, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
 from autoscaler.fixed_fleet import load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas

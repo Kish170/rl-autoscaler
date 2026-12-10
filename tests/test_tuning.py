@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from autoscaler.tuning import pick_hpa_settings, pick_slo_weights
+from autoscaler.tuning import pick_best_validation_return, pick_hpa_settings, pick_slo_weights
 
 
 def runs(rows, metric: str = "in_flight") -> pd.DataFrame:
@@ -60,3 +60,10 @@ def test_slo_weights_fail_when_one_grid_step_spans_the_whole_range():
     rates = pd.Series([0.9, 0.0], index=[0.01, 0.1])
     with pytest.raises(ValueError):
         pick_slo_weights(rates, rates, most_late=0.5, fewest_late=0.0001, count=2)
+
+
+def test_agent_settings_are_chosen_by_mean_validation_return_over_seeds():
+    # (0.99, 0.1) has the single best seed but a bad second one; (0.97, 0.2) is better on average
+    grid = pd.DataFrame([(0.99, 0.1, 0, -40.0), (0.99, 0.1, 1, -100.0), (0.97, 0.2, 0, -50.0), (0.97, 0.2, 1, -60.0)],
+                        columns=["gamma", "alpha", "seed", "return"])
+    assert pick_best_validation_return(grid, ["gamma", "alpha"]) == (0.97, 0.2)

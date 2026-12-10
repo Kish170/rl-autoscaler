@@ -114,33 +114,3 @@ class EnvConfig:
     episode_s: int = 24 * 3600
     sim: SimConfig = field(default_factory=SimConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
-
-
-@dataclass
-class QLearningConfig:
-    """Tabular Q-learning settings
-
-    Epsilon falls linearly from epsilon_start to epsilon_end over the first epsilon_decay_fraction of the episodes, then stays at epsilon_end
-    """
-    alpha: float = 0.1
-    gamma: float = 0.99
-    epsilon_start: float = 1.0
-    epsilon_end: float = 0.05
-    epsilon_decay_fraction: float = 0.6
-    episodes: int = 200
-    use_weekend: bool = True
-
-
-@dataclass
-class PPOConfig:
-    """PPO settings (stable-baselines3)
-
-    Each update collects n_steps from each of n_envs workers, so one rollout is n_steps * n_envs decisions
-    """
-    gamma: float = 0.99
-    learning_rate: float = 3e-4
-    n_steps: int = 512
-    batch_size: int = 256
-    n_epochs: int = 10
-    n_envs: int = 8
-    total_timesteps: int = 300_000

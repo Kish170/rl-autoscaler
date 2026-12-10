@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from agents.qlearning import QLearningAgent
-from autoscaler.config import EnvConfig, QLearningConfig
+from agents.qlearning import QLearningAgent, QLearningConfig
+from autoscaler.config import EnvConfig
 from autoscaler.trace import load_trace
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
@@ -40,7 +40,7 @@ def short_cfg() -> EnvConfig:
 
 
 def test_saved_qlearning_run_is_found_and_evaluated(trace, tmp_path):
-    cfg, ql = short_cfg(), QLearningConfig(use_weekend=False)
+    cfg, ql = short_cfg(), QLearningConfig()
     cfg.reward.slo_weight = 0.32
     agent = QLearningAgent(cfg.sim, ql)
     agent.update(0, 2, -1.0, 0)
