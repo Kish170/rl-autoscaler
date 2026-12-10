@@ -18,7 +18,7 @@ import math
 import numpy as np
 from autoscaler import calibration
 from autoscaler.config import SLO_MAX_VIOLATION_RATE, TRAIN_DAYS, VALIDATION_DAY, SimConfig
-from autoscaler.fixed_fleet import load_cache, trace_path
+from autoscaler.fixed_fleet import calibration_stamp, load_cache, trace_path
 from autoscaler.sizing import average_load_replicas, smallest_fleet
 from autoscaler.trace import DAY_S, load_trace_compact
 
@@ -61,6 +61,7 @@ def main():
         "max_replicas": max_replicas, "initial_replicas": static_avg, "budget_headroom": BUDGET_HEADROOM,
         "validation_peak_replicas": validation_peak, "prefill_demand_replicas": round(prefill_demand, 3),
         "kv_demand_replicas": round(kv_demand, 4), "weekdays_for_static_avg": weekdays, "train_days": list(TRAIN_DAYS),
+        "stamp": calibration_stamp(cfg, with_fleet_limits=False),
     })
     print(f"wrote sizing section to {calibration.PATH.name}")
 

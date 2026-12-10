@@ -7,7 +7,7 @@ All tunable settings live here as dataclasses, grouped by the part of the system
     * EnvConfig: episode length, with SimConfig and RewardConfig nested inside
 
 Notes:
-    * All modules read settings through EnvConfig
+    * The environment takes an EnvConfig; the simulator and fixed-fleet runs take its SimConfig directly
     * The ServiceConfig defaults come from service_model.json, written by scripts/fit_service_model.py, so fitted numbers are never copied by hand
     * Measured settings such as the SLO threshold come from calibration.json, written by the calibration scripts
     * Day split of the code trace: anything fitted to data uses TRAIN_DAYS, anything chosen by comparing results uses VALIDATION_DAY, and TEST_DAYS are used only for the final evaluation
@@ -79,9 +79,9 @@ class SimConfig:
     min_replicas: int = 1
     max_replicas: int = calibrated("sizing", "max_replicas", 16)
     initial_replicas: int = calibrated("sizing", "initial_replicas", 4)
-    max_running_requests: int = 256 
+    max_running_requests: int = 256
     gpu_total_memory_gib: float = 80.0
-    gpu_memory_utilization: float = 0.9 
+    gpu_memory_utilization: float = 0.9
     model_params: float = 8.03e9
     bytes_per_param: int = 2
     kv_bytes_per_token: int = 2 * 32 * 8 * 128 * 2
@@ -109,6 +109,8 @@ class RewardConfig:
 
 @dataclass
 class EnvConfig:
+    """Episode length, plus the simulator and reward settings the environment uses"""
+
     episode_s: int = 24 * 3600
     sim: SimConfig = field(default_factory=SimConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)

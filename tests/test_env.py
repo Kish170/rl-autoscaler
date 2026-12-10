@@ -1,10 +1,11 @@
-"""Sanity checks. Run with:  python -m pytest -q  or  python tests/test_env.py"""
+"""Checks for the simulator, trace, configuration and environment. Run with: python -m pytest -q"""
+import dataclasses
 import math
 import numpy as np
 import pandas as pd
 import pytest
 from gymnasium.utils.env_checker import check_env
-from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, ServiceConfig, SimConfig
+from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, RewardConfig, ServiceConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
 from autoscaler.metrics import EpisodeRecorder
@@ -76,8 +77,7 @@ def test_service_config_defaults_come_from_the_fitted_model():
     assert service.prefill_c1_s == SERVICE_MODEL["prefill"]["c1_s"]
     assert service.decode_c2_s == SERVICE_MODEL["decode"]["c2_s"]
     assert service.fit_max_batch == SimConfig().max_running_requests
-    assert service.fit_max_context == 13312
-    # a 2,000-token prompt takes c0 + c1 * 2000 + c2 * 2000^2 seconds to prefill
+    assert service.fit_max_context == SERVICE_MODEL["fit_range"]["max_context"]
     c = SERVICE_MODEL["prefill"]
     assert np.isclose(service.prefill_s(2000), c["c0_s"] + c["c1_s"] * 2000 + c["c2_s"] * 2000 ** 2)
 
@@ -156,7 +156,7 @@ def test_observation_reports_raw_signals_by_name():
     assert np.isclose(obs[OBS_TOK_RATE], (sum(ctx) + sum(gen)) / 30)
     assert np.isclose(obs[OBS_SIN_TOD], math.sin(angle)) and np.isclose(obs[OBS_COS_TOD], math.cos(angle))
     assert obs[OBS_WEEKEND] == 0
-    assert env.sim.in_flight_per_replica == 3.0  # 1 running + 2 waiting on 1 warm replica
+    assert env.sim.in_flight_per_replica == 3.0
 
 
 def test_weekend_flag_follows_the_calendar():
@@ -231,8 +231,8 @@ def test_request_larger_than_the_kv_budget_is_rejected_up_front():
 
 def test_queued_request_goes_to_any_replica_with_room_once_the_head_moves():
     cfg = small_kv_cfg(replicas=2)
-    # X and Y leave 300 tokens free on each replica: A fits nowhere, and B (fits replica 0) queues behind A.
-    # When Y finishes, A should take replica 1 and B replica 0's clear line, rather than queue behind A
+    # X and Y leave 300 tokens free on each replica: A fits nowhere, and B (fits replica 0) queues behind A;
+    # when Y finishes, A should take replica 1 and B replica 0's clear line, rather than queue behind A
     sim = EndpointSimulator(cfg, hand_trace([0.0, 0.01, 0.05, 0.06], [2600, 2690, 1990, 240], [100, 10, 10, 10]), 0, 60)
     sim.run_interval()
     y_finish = 0.01 + sim.e2e[1]
@@ -272,6 +272,19 @@ def test_prefill_busy_fraction_leaves_out_draining_replicas():
     backlog_s = sim.replicas_to_prefill_free_at[kept] - 30
     sim.run_interval()
     assert np.isclose(sim.prefill_busy_fraction, min(backlog_s, 30) / 30)
+
+
+def test_worst_hour_counts_hours_from_the_episode_start_and_includes_overdue_requests():
+    # episode hours are [1000, 4600) and [4600, 8200); the long request at 8180 still holds the KV budget at the end,
+    # so the request at 8185 is overdue and unserved: hour 2 has 1 late of 3, hour 1 none
+    cfg = dataclasses.replace(small_kv_cfg(1), slo_ttft_s=1.5)
+    trace = hand_trace([3000.0, 4700.0, 8180.0, 8185.0], [500, 500, 1000, 1000], [5, 5, 1990, 5])
+    sim = EndpointSimulator(cfg, trace, 1000, 7200)
+    recorder = EpisodeRecorder()
+    while not sim.done:
+        recorder.record(sim.run_interval(), 0)
+    summary = recorder.summary(sim)
+    assert summary["unserved_overdue"] == 1 and np.isclose(summary["worst_hour_violation_rate"], 1 / 3)
 
 
 def test_interval_charges_add_up_to_the_episode_violation_count():
@@ -328,6 +341,22 @@ def test_apply_delta_moves_several_replicas_and_counts_all_of_them_as_churn():
     assert env.recorder.summary(env.sim)["churn"] == 3
 
 
+def test_reward_is_replica_cost_plus_weighted_violations_plus_applied_churn():
+    # unusual weights so a swapped or missing term shows; the +5 is clipped to +1 at max_replicas = 3
+    cfg = short_cfg(1)
+    cfg.reward = RewardConfig(replica_cost=2.0, slo_weight=0.3, churn_weight=0.7)
+    cfg.sim.initial_replicas, cfg.sim.max_replicas = 2, 3
+    env = AutoscalerEnv(random_trace(hours=1, rate=150), cfg)
+    env.reset(options={"start_s": 0})
+    violations = 0
+    for delta in [0, 0, 5, 0, -1, 0]:
+        _, reward, _, _, info = env.apply_delta(delta)
+        expected = -(2.0 * info["replicas"] + 0.3 * info["slo_violations"] + 0.7 * abs(info["applied_delta"]))
+        assert np.isclose(reward, expected)
+        violations += info["slo_violations"]
+    assert violations > 0
+
+
 def test_step_is_apply_delta_with_one_replica():
     envs = [AutoscalerEnv(random_trace(), short_cfg(1)) for _ in range(2)]
     for env in envs:
@@ -365,10 +394,3 @@ def test_trace_scaling_changes_volume():
     assert abs(len(tr.scaled(0.5)) / len(tr) - 0.5) < 0.02
     assert abs(len(tr.scaled(2.0)) / len(tr) - 2.0) < 0.02
     assert np.all(np.diff(tr.scaled(2.0).arrival_s) >= 0)
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

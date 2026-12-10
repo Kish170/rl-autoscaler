@@ -11,6 +11,7 @@ Notes:
     * Observations are not scaled here: PPO normalizes them with VecNormalize, and tabular Q-learning bins raw values (its bin edges are in seconds)
     * Rates are averaged over the last decision interval
     * Baselines that change the fleet by more than one replica call apply_delta, which scores the interval exactly like step
+    * run_day replays a whole day under a reference policy
 """
 import math
 import gymnasium as gym
@@ -40,8 +41,7 @@ class AutoscalerEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, trace: Trace, cfg: EnvConfig | None = None, day_starts: list[int] | None = None):
-        """
-        trace: per-request trace to replay
+        """trace: per-request trace to replay
         day_starts: start times (s) an episode may begin at
             Defaults to the code trace's training days, or 0 if the trace is shorter than a day
         """
@@ -119,14 +119,28 @@ class AutoscalerEnv(gym.Env):
         delta_t = self.cfg.sim.decision_interval_s
         self._last_rates = (stats.arrivals / delta_t, stats.arrival_tokens / delta_t)
 
-        reward = self.cfg.reward
+        weights = self.cfg.reward
         avg_replicas = stats.replica_seconds / delta_t
-        reward = -(reward.replica_cost * avg_replicas
-                   + reward.slo_weight * stats.slo_violations
-                   + reward.churn_weight * abs(applied))
-        self.recorder.record(stats, applied, self.sim.total_replicas)
+        reward = -(weights.replica_cost * avg_replicas
+                   + weights.slo_weight * stats.slo_violations
+                   + weights.churn_weight * abs(applied))
+        self.recorder.record(stats, applied)
         truncated = self.sim.done
         info = self._info(applied, stats)
         if truncated:
             info["episode_metrics"] = self.recorder.summary(self.sim)
         return self._obs(), float(reward), False, truncated, info
+
+    def run_day(self, policy, start_s: float) -> dict:
+        """Replay one episode (a day by default) from start_s under a reference policy, i.e. anything with reset() and act(sim)
+
+        Scored exactly like the RL agents. Returns the episode metrics and the total reward.
+        """
+        self.reset(options={"start_s": start_s})
+        policy.reset()
+        total_reward = 0.0
+        while True:
+            _, reward, _, truncated, info = self.apply_delta(policy.act(self.sim))
+            total_reward += reward
+            if truncated:
+                return {**info["episode_metrics"], "return": total_reward}

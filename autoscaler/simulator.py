@@ -42,9 +42,11 @@ class IntervalStats:
 
 
 class EndpointSimulator:
+    """One episode of the endpoint: replays the trace's requests against a fleet that the policy scales"""
 
     def __init__(self, cfg: SimConfig, trace: Trace, start_s: float, length_s: float):
         self.cfg = cfg
+        self.start_s = float(start_s)
         self.now_s = float(start_s)
         self.episode_end_s = float(start_s + length_s)
         self._load_requests(trace, start_s, self.episode_end_s)
@@ -364,4 +366,8 @@ class EndpointSimulator:
 
     def overdue_waiting(self) -> int:
         """Requests still in the global queue that have already been charged as late"""
-        return sum(self._charged_while_queued[i] for i in self.request_queue)
+        return len(self.overdue_waiting_requests())
+
+    def overdue_waiting_requests(self) -> list[int]:
+        """Indices of the requests still in the global queue that have already been charged as late"""
+        return [i for i in self.request_queue if self._charged_while_queued[i]]

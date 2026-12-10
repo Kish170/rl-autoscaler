@@ -31,7 +31,11 @@
       1,
       2,
       3
-    ]
+    ],
+    "stamp": {
+      "code_hash": "ac3999f7a8e8",
+      "slo_ttft_s": 1.52
+    }
   },
   "hpa": {
     "metric": "prefill_busy",
@@ -69,6 +73,55 @@
       2,
       3
     ],
-    "validation_day": 4
+    "validation_day": 4,
+    "stamp": {
+      "code_hash": "ac3999f7a8e8",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8
+    }
+  },
+  "reward": {
+    "slo_weights": [
+      0.01,
+      0.032,
+      0.1,
+      0.32,
+      1.0,
+      3.2
+    ],
+    "most_late": 0.5,
+    "fewest_late": 0.0001,
+    "weights_searched": [
+      0.001,
+      0.00178,
+      0.00316,
+      0.00562,
+      0.01,
+      0.0178,
+      0.0316,
+      0.0562,
+      0.1,
+      0.178,
+      0.316,
+      0.562,
+      1.0,
+      1.78,
+      3.16,
+      5.62,
+      10.0
+    ],
+    "train_days": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "stamp": {
+      "code_hash": "ac3999f7a8e8",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8
+    }
   }
 }

@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 SIMULATOR_FILES = tuple(REPO / name for name in (
     "autoscaler/simulator.py", "autoscaler/config.py", "autoscaler/service_model.json", "autoscaler/metrics.py",
     "autoscaler/trace.py", "autoscaler/fixed_fleet.py", "scripts/build_fixed_fleet_cache.py"))
+CALIBRATION_FILES = SIMULATOR_FILES + tuple(REPO / "autoscaler" / name for name in ("env.py", "policies.py", "oracle.py"))
 MAX_WORKERS = 6
 
 _worker_trace: Trace | None = None
@@ -36,7 +37,7 @@ def simulate_fixed_fleet(trace: Trace, cfg: SimConfig, day: int, replicas: int) 
     violations = []
     while not sim.done:
         stats = sim.run_interval()
-        recorder.record(stats, 0, sim.total_replicas)
+        recorder.record(stats, 0)
         violations.append(stats.slo_violations)
     return np.array(violations), recorder.summary(sim)
 
@@ -63,6 +64,14 @@ def cache_stamp(trace_name: str) -> dict:
     """What a fixed-fleet cache for this trace must be built from: simulator code, SLO threshold and trace file"""
     return {"code_hash": code_hash(), "slo_ttft_s": SimConfig().slo_ttft_s,
             "trace_mtime_s": os.path.getmtime(trace_path(trace_name))}
+
+
+def calibration_stamp(cfg: SimConfig, with_fleet_limits: bool = True) -> dict:
+    """What a calibration result is measured with: the code that runs, the SLO threshold and (optionally) the fleet limits"""
+    stamp = {"code_hash": code_hash(CALIBRATION_FILES), "slo_ttft_s": cfg.slo_ttft_s}
+    if with_fleet_limits:
+        stamp.update(max_replicas=cfg.max_replicas, initial_replicas=cfg.initial_replicas)
+    return stamp
 
 
 def is_current(cache_file: Path, stamp: dict) -> bool:
@@ -92,12 +101,12 @@ def _run_job(job):
     return fn(_worker_trace, *args)
 
 
-def run_in_parallel(fn, jobs: list[tuple], trace_path: str) -> list:
+def run_in_parallel(fn, jobs: list[tuple], trace_file: str) -> list:
     """Run fn(trace, *job) for every job, spread over worker processes, and return the results in job order
 
     Each job is an independent simulation; fn must be a module-level function so workers can import it.
     """
-    load_trace_compact(trace_path)  # writes the compact copy once, before workers start reading it
+    load_trace_compact(trace_file)  # writes the compact copy once, before workers start reading it
     workers = max(1, min(len(jobs), (os.cpu_count() or 2) - 2, MAX_WORKERS))
-    with ProcessPoolExecutor(workers, initializer=_load_worker_trace, initargs=(trace_path,)) as pool:
+    with ProcessPoolExecutor(workers, initializer=_load_worker_trace, initargs=(trace_file,)) as pool:
         return list(pool.map(_run_job, [(fn, job) for job in jobs]))

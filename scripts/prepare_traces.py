@@ -17,7 +17,7 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 TRACES = ("code", "conv")
 
 
-def prepare(src: Path, dst: Path) -> pd.DataFrame:
+def prepare(src: Path, dst: Path) -> None:
     df = pd.read_csv(src, dtype={"ContextTokens": "int32", "GeneratedTokens": "int32"})
     out = pd.DataFrame({
         "timestamp": pd.to_datetime(df["TIMESTAMP"], format="ISO8601", utc=True),
@@ -26,7 +26,6 @@ def prepare(src: Path, dst: Path) -> pd.DataFrame:
     }).sort_values("timestamp", kind="stable")
     out.to_parquet(dst, index=False)
     print(f"{dst.name}: {len(out):,} requests, {out.timestamp.iloc[0]} -> {out.timestamp.iloc[-1]}")
-    return out
 
 
 def main():
