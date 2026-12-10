@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from gymnasium.utils.env_checker import check_env
 from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, RewardConfig, ServiceConfig, SimConfig
-from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
+from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_PREFILL_BUSY, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
 from autoscaler.metrics import EpisodeRecorder
 from autoscaler.simulator import EndpointSimulator
@@ -156,6 +156,7 @@ def test_observation_reports_raw_signals_by_name():
     assert np.isclose(obs[OBS_TOK_RATE], (sum(ctx) + sum(gen)) / 30)
     assert np.isclose(obs[OBS_SIN_TOD], math.sin(angle)) and np.isclose(obs[OBS_COS_TOD], math.cos(angle))
     assert obs[OBS_WEEKEND] == 0
+    assert np.isclose(obs[OBS_PREFILL_BUSY], float(cfg.sim.service.prefill_s(1000)) / 30)
     assert env.sim.in_flight_per_replica == 3.0
 
 

@@ -3,7 +3,7 @@
 MDP summary:
     * Step: one decision interval (default 30 s)
     * Action: Discrete(3) -> {0: remove a replica, 1: hold, 2: add a replica}
-    * Observation: 10 raw (unscaled) features, indexed by the OBS_* constants below: waiting requests, prefill backlog (s), KV occupancy, warm replicas, warming replicas, request rate (/s), token rate (/s), sin and cos of time of day, weekend flag
+    * Observation: 11 raw (unscaled) features, indexed by the OBS_* constants below: waiting requests, prefill backlog (s), KV occupancy, warm replicas, warming replicas, request rate (/s), token rate (/s), sin and cos of time of day, weekend flag, prefill busy fraction
     * Reward: -(replica cost + SLO penalty + churn penalty) for the interval
     * Episodes: one day of trace, sampled from the training days unless told otherwise. The task is continuing, so the episode end is a time limit: `truncated=True`, `terminated` is always False
 
@@ -34,7 +34,8 @@ OBS_TOK_RATE = 6
 OBS_SIN_TOD = 7
 OBS_COS_TOD = 8
 OBS_WEEKEND = 9
-N_OBS = 10
+OBS_PREFILL_BUSY = 10
+N_OBS = 11
 
 
 class AutoscalerEnv(gym.Env):
@@ -56,7 +57,7 @@ class AutoscalerEnv(gym.Env):
         obs_min = np.zeros(N_OBS, dtype=np.float32)
         obs_max = np.full(N_OBS, np.inf, dtype=np.float32)
         obs_min[[OBS_SIN_TOD, OBS_COS_TOD]] = -1.0
-        obs_max[[OBS_KV_OCC, OBS_SIN_TOD, OBS_COS_TOD, OBS_WEEKEND]] = 1.0
+        obs_max[[OBS_KV_OCC, OBS_SIN_TOD, OBS_COS_TOD, OBS_WEEKEND, OBS_PREFILL_BUSY]] = 1.0
         obs_max[[OBS_WARM, OBS_WARMING]] = self.cfg.sim.max_replicas
         self.observation_space = spaces.Box(low=obs_min, high=obs_max, dtype=np.float32)
 
@@ -77,6 +78,7 @@ class AutoscalerEnv(gym.Env):
         obs[OBS_SIN_TOD] = math.sin(angle)
         obs[OBS_COS_TOD] = math.cos(angle)
         obs[OBS_WEEKEND] = float(self.trace.is_weekend(sim.now_s))
+        obs[OBS_PREFILL_BUSY] = sim.prefill_busy_fraction
         return obs
 
     def _info(self, applied: int = 0, stats=None) -> dict:
