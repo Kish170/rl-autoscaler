@@ -12,15 +12,15 @@ spec.loader.exec_module(plot_agents)
 
 def test_state_grids_place_each_state_in_its_cell():
     agent = QLearningAgent(SimConfig())
-    # backlog bin 4, 7 warm replicas, time bucket 3, nothing warming, weekday
-    s = int(np.ravel_multi_index((4, 7, 3, 0, 0), agent.state_shape))
+    # backlog bin 4, 7 warm replicas, time bucket 3, nothing warming, busy level 2
+    s = int(np.ravel_multi_index((4, 7, 3, 0, 2), agent.state_shape))
     agent.visits[s] = [1, 2, 3]
     agent.q[s] = [-3.0, -2.0, -1.0]
-    actions, visits = plot_agents.state_grids(agent, warming=0)
+    actions, visits = plot_agents.state_grids(agent, busy=2)
     assert actions[3, 7, 4] == 2 and visits[3, 7, 4] == 6
     assert (actions >= 0).sum() == 1 and visits.sum() == 6
-    # the same state with a replica warming is a different row of the figure
-    assert (plot_agents.state_grids(agent, warming=1)[0] < 0).all()
+    # the same state at another busy level is a different row of the figure
+    assert (plot_agents.state_grids(agent, busy=1)[0] < 0).all()
 
 
 def test_figures_are_written(tmp_path):
