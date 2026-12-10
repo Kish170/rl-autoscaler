@@ -5,8 +5,12 @@
       per decision like the RL agents
     * Every reference policy runs through AutoscalerEnv.run_day, so it is scored exactly like the RL agents
     * Checks that the calibration and every trained agent match the setup being evaluated
+    * Summarizes results with the training seed as the unit: each seed is averaged over the days first, then the
+      seeds give a mean and a 95% interval
 """
 import dataclasses
+import math
+import pandas as pd
 from . import calibration
 from .config import EnvConfig, calibrated
 from .env import AutoscalerEnv
@@ -15,6 +19,10 @@ from .policies import HPAPolicy, StaticPolicy
 from .trace import Trace
 
 STATIC_SIZES = ("static_avg", "static_best", "static_peak")
+METRICS = ["slo_violation_rate", "worst_hour_violation_rate", "p95_ttft_s", "p95_tpot_s", "p95_e2e_s",
+           "replica_minutes", "churn"]
+# two-sided 95% Student-t critical values by degrees of freedom: with 3-5 seeds a normal approximation is too narrow
+T_CRITICAL_95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
 DEFAULT_HPA = {"metric": "prefill_busy", "target": 0.8, "stabilization_s": 300}
 VARIANT_SETTINGS = ("sim.cold_start_s", "sim.service.time_scale", "reward.slo_weight")
 
@@ -72,3 +80,28 @@ def mismatched_settings(trained_env: dict, cfg: EnvConfig) -> list[str]:
     current = flatten(dataclasses.asdict(cfg))
     return [key for key, value in flatten(trained_env).items()
             if key not in VARIANT_SETTINGS and current.get(key) != value]
+
+
+def headline_rows(rows: pd.DataFrame, headline_weights: dict[str, float]) -> pd.DataFrame:
+    """The reference policies' rows plus each agent's and oracle's rows at its headline SLO weight"""
+    return rows[rows.slo_weight.isna() | (rows.family.map(headline_weights) == rows.slo_weight)]
+
+
+def summarize(rows: pd.DataFrame) -> pd.DataFrame:
+    """Per policy family: each seed averaged over the days, then the mean over seeds and its 95% interval half-width
+
+    Reference policies and the oracle have one deterministic run (no seed), so they get no interval
+    """
+    per_seed = rows.groupby(["family", "seed"], dropna=False)[METRICS].mean()
+    by_family = per_seed.groupby("family")
+    seeds = by_family.size()
+    if seeds.max() - 1 > max(T_CRITICAL_95):
+        raise ValueError(f"{seeds.max()} seeds is more than the t table covers; extend T_CRITICAL_95")
+    t_over_root_n = seeds.map(lambda n: T_CRITICAL_95.get(n - 1, math.nan) / math.sqrt(n))
+    half_width = by_family.std().mul(t_over_root_n, axis=0)
+    return by_family.mean().join(half_width.add_suffix("_ci95")).assign(seeds=seeds)
+
+
+def per_day(rows: pd.DataFrame) -> pd.DataFrame:
+    """Per policy family and day, the mean over seeds"""
+    return rows.groupby(["family", "day"])[METRICS].mean()

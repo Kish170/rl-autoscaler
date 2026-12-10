@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 from autoscaler import calibration
 from autoscaler.config import EnvConfig, calibrated
-from autoscaler.evaluation import mismatched_settings, reference_policies, run_reference, stale_calibration_sections
+from autoscaler.evaluation import (METRICS, headline_rows, mismatched_settings, per_day, reference_policies,
+                                   run_reference, stale_calibration_sections, summarize)
 from autoscaler.fixed_fleet import calibration_stamp
 from autoscaler.policies import StaticPolicy
 from autoscaler.trace import Trace
@@ -54,3 +55,31 @@ def test_agent_settings_check_ignores_only_the_deliberate_variants():
     trained["sim"]["service"]["prefill_c1_s"] += 1e-6
     trained["reward"]["churn_weight"] = 1.0
     assert mismatched_settings(trained, cfg) == ["sim.max_replicas", "sim.service.prefill_c1_s", "reward.churn_weight"]
+
+
+def result_rows(rows) -> pd.DataFrame:
+    """Evaluation rows from (family, slo_weight, seed, day, slo_violation_rate); other metrics are 0"""
+    frame = pd.DataFrame(rows, columns=["family", "slo_weight", "seed", "day", "slo_violation_rate"])
+    return frame.assign(**{metric: 0.0 for metric in METRICS if metric != "slo_violation_rate"})
+
+
+def test_headline_rows_keep_reference_policies_and_each_family_at_its_weight():
+    rows = result_rows([("hpa_tuned", np.nan, np.nan, 5, 0.02), ("ppo", 0.1, 0, 5, 0.03), ("ppo", 1.0, 0, 5, 0.01),
+                        ("oracle", 0.032, np.nan, 5, 0.004), ("oracle", 0.1, np.nan, 5, 0.001)])
+    kept = headline_rows(rows, {"ppo": 0.1, "oracle": 0.032})
+    assert list(zip(kept.family, kept.slo_weight.fillna(-1))) == [("hpa_tuned", -1), ("ppo", 0.1), ("oracle", 0.032)]
+
+
+def test_summary_averages_each_seed_over_the_days_before_the_interval():
+    # seed 0 averages (0.02 + 0.04) / 2 = 0.03 and seed 1 (0.06 + 0.08) / 2 = 0.07: mean 0.05, sample std 0.04 / sqrt 2,
+    # so the half-width is 12.706 x std / sqrt 2 = 12.706 x 0.02; hpa_tuned is one deterministic run with no interval
+    rows = result_rows([("ppo", 0.1, 0, 5, 0.02), ("ppo", 0.1, 0, 6, 0.04), ("ppo", 0.1, 1, 5, 0.06),
+                        ("ppo", 0.1, 1, 6, 0.08), ("hpa_tuned", np.nan, np.nan, 5, 0.01),
+                        ("hpa_tuned", np.nan, np.nan, 6, 0.03)])
+    summary = summarize(rows)
+    assert np.isclose(summary.loc["ppo", "slo_violation_rate"], 0.05)
+    assert np.isclose(summary.loc["ppo", "slo_violation_rate_ci95"], 12.706 * 0.02)
+    assert summary.loc["ppo", "seeds"] == 2 and summary.loc["hpa_tuned", "seeds"] == 1
+    assert np.isclose(summary.loc["hpa_tuned", "slo_violation_rate"], 0.02)
+    assert np.isnan(summary.loc["hpa_tuned", "slo_violation_rate_ci95"])
+    assert np.isclose(per_day(rows).loc[("ppo", 5), "slo_violation_rate"], 0.04)

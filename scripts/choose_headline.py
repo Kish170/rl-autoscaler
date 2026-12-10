@@ -14,7 +14,8 @@ Notes:
     * Reads results/eval_validation.csv, written by the first command, and refuses one that covers any other day
       or setup
     * Writes the "headline" section of autoscaler/calibration.json, which the test-day results read, with the runs
-      it was chosen from, so a retrained or added run shows the choice is out of date
+      it was chosen from, so the test-day run can warn about removed or unexpected runs (a run retrained under the
+      same name is not caught)
 """
 from pathlib import Path
 import pandas as pd

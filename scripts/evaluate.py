@@ -7,6 +7,9 @@
       checkpoint that did best on the validation day when there is one
     * Each RL and oracle episode is scored with its own SLO weight, so "return" only compares runs at the same weight;
       compare policies on slo_violation_rate and replica_minutes
+    * Once headline SLO weights are chosen (scripts/choose_headline.py), also writes the main results table: each
+      policy at its headline weight, with the training seed as the statistical unit, and a per-day breakdown. Not
+      for the validation day, which only chooses; ablation and transfer runs get their own table, named by --out
 
 Usage:
     * python scripts/evaluate.py data/processed/code.parquet
@@ -16,7 +19,8 @@ Usage:
 
 Notes:
     * --days are 0-based and default to the test days
-    * Writes one row per policy, seed and day to --out and prints the mean per policy
+    * Writes one row per policy, seed and day to --out; the main table goes to <out>_summary.csv and the per-day
+      breakdown to <out>_per_day.csv
 """
 import argparse
 import dataclasses
@@ -27,16 +31,17 @@ import pandas as pd
 import torch
 from agents.ppo import PPOAgent
 from agents.qlearning import QLearningAgent, QLearningConfig
-from autoscaler.config import TEST_DAYS, EnvConfig, calibrated
+from autoscaler import calibration
+from autoscaler.config import TEST_DAYS, VALIDATION_DAY, EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
-from autoscaler.evaluation import mismatched_settings, reference_policies, run_reference, stale_calibration_sections
-from autoscaler.fixed_fleet import load_cache, run_in_parallel
+from autoscaler.evaluation import (METRICS, headline_rows, mismatched_settings, per_day, reference_policies,
+                                   run_reference, stale_calibration_sections, summarize)
+from autoscaler.fixed_fleet import calibration_stamp, load_cache, run_in_parallel
 from autoscaler.oracle import OraclePolicy, cold_start_intervals, plan_warm_replicas
 from autoscaler.trace import DAY_S
 
 ORACLES = {"oracle": None, "oracle_pm1": 1}
 AGENT_KINDS = ("qlearning", "ppo")
-METRICS = ["slo_violation_rate", "p95_ttft_s", "replica_minutes", "churn", "worst_hour_violation_rate"]
 
 
 def with_slo_weight(cfg: EnvConfig, slo_weight: float) -> EnvConfig:
@@ -161,9 +166,39 @@ def main():
 
     pd.set_option("display.width", 200)
     print(df.groupby("policy")[METRICS].mean().round(4).to_string())
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(args.out, index=False)
-    print(f"\nper-episode results -> {args.out}")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out, index=False)
+    print(f"\nper-episode results -> {out}")
+    if VALIDATION_DAY not in args.days:
+        write_main_table(df, cfg, runs, out)
+
+
+def write_main_table(df: pd.DataFrame, cfg: EnvConfig, runs: list[dict], out: Path):
+    """Each policy at its headline SLO weight, seed as the unit, plus the per-day breakdown, if headline weights exist"""
+    headline = calibration.load().get("headline")
+    if headline is None:
+        print("no headline SLO weights yet (scripts/choose_headline.py), so no main table")
+        return
+    if not calibration.matches("headline", calibration_stamp(cfg.sim)):
+        raise SystemExit("the headline section is out of date; rerun the validation evaluation and choose_headline.py")
+    chosen_from = set(headline["runs"])
+    found = {Path(run["stem"]).name: run for run in runs}
+    missing = chosen_from - set(found)
+    if missing:
+        print(f"warning: the headline weights were chosen with runs that are gone: {', '.join(sorted(missing))}")
+    # extra seeds at a headline weight are expected (they are trained after the choice); anything else is not
+    unexpected = [name for name, run in found.items() if name not in chosen_from
+                  and headline["slo_weights"].get(run["kind"]) != run["slo_weight"]]
+    if unexpected:
+        print(f"warning: runs added since the headline weights were chosen: {', '.join(sorted(unexpected))}")
+    rows = headline_rows(df, headline["slo_weights"])
+    summary = summarize(rows)
+    shown = METRICS + [f"{metric}_ci95" for metric in ("slo_violation_rate", "replica_minutes")] + ["seeds"]
+    print(summary[shown].round(4).to_string())
+    summary.to_csv(out.with_name(f"{out.stem}_summary.csv"))
+    per_day(rows).to_csv(out.with_name(f"{out.stem}_per_day.csv"))
+    print(f"main table -> {out.stem}_summary.csv, per-day breakdown -> {out.stem}_per_day.csv")
 
 
 if __name__ == "__main__":
