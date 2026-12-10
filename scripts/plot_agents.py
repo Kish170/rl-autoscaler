@@ -1,14 +1,14 @@
 """Plot the RL agents' figures from the training outputs in results/
 
-Figures (written to --out-dir as PNG):
+Figures (written to results/figures as PNG):
     * qlearning_curve_lam<lambda>.png: Q-learning return per episode, one thin line per seed (10-episode rolling mean) and their mean
     * ppo_curve_lam<lambda>.png: PPO validation-day return per evaluation, one thin line per seed and their mean
     * qlearning_action_map_lam<lambda>_seed<seed>.png: greedy action per state on weekdays, rows = warming flag, panels = time of day
     * qlearning_visits_lam<lambda>_seed<seed>.png: visit counts for the same states, log scale
 
 Usage:
-    * python scripts/plot_agents.py --slo-weight 0.05
-    * python scripts/plot_agents.py --slo-weight 0.05 --seed 2 --results results --out-dir results/figures
+    * python scripts/plot_agents.py --slo-weight 0.1
+    * python scripts/plot_agents.py --slo-weight 0.1 --seed 2
 
 Notes:
     * Reads the files written by train_qlearning.py and train_ppo.py; missing agents are skipped with a message
@@ -28,6 +28,8 @@ from matplotlib.patches import Patch, Rectangle
 from agents.qlearning import N_TIME_BUCKETS, QLearningAgent
 from autoscaler.config import QLearningConfig, SimConfig
 
+REPO = Path(__file__).resolve().parents[1]
+RESULTS = REPO / "results"
 SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
 INK_MUTED = "#52514e"
@@ -184,11 +186,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--slo-weight", type=float, required=True, help="lambda of the runs to plot")
     parser.add_argument("--seed", type=int, default=0, help="seed whose Q-table is drawn")
-    parser.add_argument("--results", default="results")
-    parser.add_argument("--out-dir", default="results/figures")
     args = parser.parse_args()
 
-    results, out = Path(args.results), Path(args.out_dir)
+    results, out = RESULTS, RESULTS / "figures"
     out.mkdir(parents=True, exist_ok=True)
     lam = f"{args.slo_weight:g}"
 

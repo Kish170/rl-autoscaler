@@ -1,18 +1,9 @@
 """Tabular Q-learning agent over a discretized observation
 
-State (one table row per combination):
-    * backlog bin: 0 / up to 0.25T / up to 0.5T / up to T / over T, where T is the TTFT SLO
-    * warm replicas: 0 to max_replicas
-    * time of day: 6 four-hour buckets
-    * warming flag: at least one replica in cold start
-    * weekend flag: only when QLearningConfig.use_weekend is set, otherwise that axis has a single bin
-
-Training is one-step Q-learning with epsilon-greedy exploration; settings live in QLearningConfig.
-
-Notes:
-    * The env returns raw observations, so the backlog edges are in seconds
-    * T is read from SimConfig.slo_ttft_s, which ticket 02 sets from measured TTFTs
-    * The day end is a time limit, not a terminal state, so truncated steps still bootstrap from the next state
+    * State: prefill backlog relative to the TTFT SLO, warm replicas, time of day, whether a replica is warming,
+      and whether it is a weekend
+    * Learns by one-step Q-learning while exploring, then acts greedily on the learned table
+    * The table and its visit counts are saved, so the learned policy can be plotted state by state
 """
 import math
 import numpy as np
@@ -37,7 +28,7 @@ class QLearningAgent:
         self.visits = np.zeros((self.n_states, N_ACTIONS), dtype=np.int64)
 
     def reset(self):
-        pass
+        """Nothing to clear between days; present so every policy shares the same interface"""
 
     def act(self, obs) -> int:
         """Greedy action index (0 remove, 1 hold, 2 add) for a raw observation"""
@@ -64,12 +55,27 @@ class QLearningAgent:
         return HOLD if row[HOLD] == row.max() else int(row.argmax())
 
     def epsilon(self, episode: int, n_episodes: int) -> float:
+        """Chance of a random action in this episode: falls linearly, then stays at epsilon_end"""
         ql = self.ql
         progress = min(episode / (ql.epsilon_decay_fraction * n_episodes), 1.0)
         return ql.epsilon_start + progress * (ql.epsilon_end - ql.epsilon_start)
 
+    def explore_action(self, s: int, epsilon: float, rng: np.random.Generator) -> int:
+        """Training action: an action never tried in s if there is one, otherwise epsilon-greedy"""
+        # rare states are the dangerous ones, and epsilon alone would leave some of their actions untried for good
+        untried = np.flatnonzero(self.visits[s] == 0)
+        if untried.size:
+            return int(rng.choice(untried))
+        if rng.random() < epsilon:
+            return int(rng.integers(N_ACTIONS))
+        return self.greedy_action(s)
+
     def update(self, s: int, a: int, reward: float, s_next: int, terminated: bool = False):
-        target = reward if terminated else reward + self.ql.gamma * self.q[s_next].max()
+        """Move Q(s, a) toward the reward plus the discounted value of acting greedily from s_next"""
+        # the greedy action's value, not the row max: in a visited state, an untried action still holds its
+        # initial 0, which beats every learned (negative) value and would make steps into rare states look good
+        future = self.q[s_next, self.greedy_action(s_next)]
+        target = reward if terminated else reward + self.ql.gamma * future
         self.q[s, a] += self.ql.alpha * (target - self.q[s, a])
         self.visits[s, a] += 1
 
@@ -79,6 +85,7 @@ class QLearningAgent:
         np.save(f"{path_stem}_visits.npy", self.visits)
 
     def load(self, path_stem):
+        """Read a table and visit counts written by save, refusing ones built for a different state space"""
         q = np.load(f"{path_stem}_q.npy")
         visits = np.load(f"{path_stem}_visits.npy")
         if q.shape != self.q.shape or visits.shape != self.visits.shape:
@@ -86,11 +93,10 @@ class QLearningAgent:
                              "(trained with a different max_replicas or use_weekend?)")
         self.q, self.visits = q, visits
 
-    def train(self, env, n_episodes: int | None = None, seed: int = 0, on_episode=None) -> list[float]:
+    def train(self, env, n_episodes: int | None = None, seed: int = 0) -> list[float]:
         """Train on env's episodes and return each episode's total reward (the learning curve)
 
-        The days trained on are the env's day_starts, so pass an env restricted to the training days
-        on_episode(episode, total_reward, epsilon), if given, is called after every episode
+        The days trained on are the env's day_starts, which default to the training days
         """
         n_episodes = n_episodes or self.ql.episodes
         rng = np.random.default_rng(seed)
@@ -101,12 +107,11 @@ class QLearningAgent:
             eps = self.epsilon(episode, n_episodes)
             total, done = 0.0, False
             while not done:
-                a = int(rng.integers(N_ACTIONS)) if rng.random() < eps else self.greedy_action(s)
+                a = self.explore_action(s, eps, rng)
                 obs, reward, terminated, truncated, _ = env.step(a)
                 s_next = self.state(obs)
+                # the day end is a time limit, not the end of the task, so truncated steps still bootstrap
                 self.update(s, a, reward, s_next, terminated)
                 s, total, done = s_next, total + reward, terminated or truncated
             returns.append(total)
-            if on_episode is not None:
-                on_episode(episode, total, eps)
         return returns
