@@ -113,8 +113,9 @@ def oracle_jobs(trace_name: str, cfg: EnvConfig, days: list[int], starts: list[i
             for name, max_step in ORACLES.items():
                 plan = plan_warm_replicas(violations, cfg.sim.initial_replicas, cold_start_intervals(cfg.sim),
                                           weighted.reward, max_step=max_step)
-                jobs.append(({"policy": f"{name}_lam{weight:g}", "slo_weight": weight, "seed": np.nan, "day": day},
-                             (weighted, "oracle", (name, plan), starts[day])))
+                label = {"policy": f"{name}_lam{weight:g}", "family": name, "slo_weight": weight,
+                         "seed": np.nan, "day": day}
+                jobs.append((label, (weighted, "oracle", (name, plan), starts[day])))
     return jobs
 
 
@@ -141,10 +142,11 @@ def main():
         raise SystemExit(f"calibration sections {', '.join(stale)} are out of date; rerun the calibration scripts")
     runs = find_agent_runs(args.agent_dirs, cfg)
     print(f"{len(runs)} agent runs found in {', '.join(args.agent_dirs)}")
-    jobs = [({"policy": name, "slo_weight": np.nan, "seed": np.nan, "day": day}, (cfg, "reference", name, starts[day]))
+    jobs = [({"policy": name, "family": name, "slo_weight": np.nan, "seed": np.nan, "day": day},
+             (cfg, "reference", name, starts[day]))
             for day in args.days for name in [p.name for p in reference_policies(cfg)]]
-    jobs += [({"policy": f"{run['kind']}_lam{run['slo_weight']:g}", "slo_weight": run["slo_weight"],
-               "seed": run["seed"], "day": day, "run": Path(run["stem"]).name},
+    jobs += [({"policy": f"{run['kind']}_lam{run['slo_weight']:g}", "family": run["kind"],
+               "slo_weight": run["slo_weight"], "seed": run["seed"], "day": day, "run": Path(run["stem"]).name},
               (with_slo_weight(cfg, run["slo_weight"]), run["kind"], run, starts[day]))
              for day in args.days for run in runs]
     if not args.no_oracle:

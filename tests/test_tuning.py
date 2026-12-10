@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from autoscaler.tuning import pick_best_validation_return, pick_hpa_settings, pick_slo_weights
+from autoscaler.tuning import pick_best_validation_return, pick_headline_weights, pick_hpa_settings, pick_slo_weights
 
 
 def runs(rows, metric: str = "in_flight") -> pd.DataFrame:
@@ -67,3 +67,15 @@ def test_agent_settings_are_chosen_by_mean_validation_return_over_seeds():
     grid = pd.DataFrame([(0.99, 0.1, 0, -40.0), (0.99, 0.1, 1, -100.0), (0.97, 0.2, 0, -50.0), (0.97, 0.2, 1, -60.0)],
                         columns=["gamma", "alpha", "seed", "return"])
     assert pick_best_validation_return(grid, ["gamma", "alpha"]) == (0.97, 0.2)
+
+
+def test_headline_weight_is_the_cheapest_meeting_the_slo_on_average_over_seeds():
+    # ppo: 0.01 misses on average; 0.1 meets it on average (one seed over 5%) but costs more than 1.0, which wins.
+    # qlearning: nothing meets the SLO, so the fewest violations win, at a middle weight
+    grid = pd.DataFrame([("ppo", 0.01, 0, 0.20, 100), ("ppo", 0.01, 1, 0.10, 100),
+                         ("ppo", 0.1, 0, 0.06, 320), ("ppo", 0.1, 1, 0.02, 320),
+                         ("ppo", 1.0, 0, 0.01, 300), ("ppo", 1.0, 1, 0.01, 300),
+                         ("qlearning", 0.1, 0, 0.30, 200), ("qlearning", 1.0, 0, 0.08, 300),
+                         ("qlearning", 3.2, 0, 0.12, 400)],
+                        columns=["family", "slo_weight", "seed", "slo_violation_rate", "replica_minutes"])
+    assert pick_headline_weights(grid, max_violation_rate=0.05) == {"ppo": (1.0, True), "qlearning": (1.0, False)}
