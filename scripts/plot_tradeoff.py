@@ -36,7 +36,14 @@ SERIES = {"oracle": ("#257de0", "o", "oracle"), "oracle_pm1": ("#257de0", "o", "
           "qlearning": ("#f2a600", "D", "Q-learning")}
 # the one-replica oracle shares the oracle's hue: a dashed line and hollow markers tell them apart
 DASHED = {"oracle_pm1"}
+# (offset in points, alignment); the one-replica oracle's headline sits on or beside the oracle's, so its label
+# goes on the other side
+HEADLINE_LABELS_PT = {"oracle_pm1": ((-10, 8), "right")}
+DEFAULT_HEADLINE_LABEL_PT = ((8, -14), "left")
 STATIC_COLOR = "#ee7fac"
+# static peak always sits right of static best, often at the same height, so best's label goes below-left
+STATIC_LABELS_PT = {"static_avg": ((8, 4), "left"), "static_best": ((-8, -14), "right"),
+                    "static_peak": ((8, 4), "left")}
 VIOLATION_FLOOR_PCT = 0.01
 
 
@@ -69,18 +76,21 @@ def plot_family(ax, rows: pd.DataFrame, family: str, setting: str, headline_weig
             return
         x, y = points.loc[headline_weight].replica_minutes, floored(points.viol_pct).loc[headline_weight]
         ax.scatter([x], [y], s=260, facecolors="none", edgecolors=INK, linewidths=1.5, zorder=5)
-        ax.annotate(f"{label} headline (λ={headline_weight:g})", (x, y), xytext=(8, -14), textcoords="offset points",
-                    fontsize=8, color=INK)
+        offset_pt, align = HEADLINE_LABELS_PT.get(family, DEFAULT_HEADLINE_LABEL_PT)
+        ax.annotate(f"{label} headline (λ={headline_weight:g})", (x, y), xytext=offset_pt, textcoords="offset points",
+                    fontsize=8, color=INK, ha=align)
 
 
-def plot_point(ax, rows: pd.DataFrame, family: str, color: str, marker: str, label: str, edge: str = SURFACE):
+def plot_point(ax, rows: pd.DataFrame, family: str, color: str, marker: str, label: str, edge: str = SURFACE,
+               label_pt: tuple[tuple[int, int], str] = ((8, 4), "left")):
     """One labelled marker for a policy with a single setting"""
     point = per_seed_points(rows[rows.family == family], "family")
     if point.empty:
         return
     x, y = point.replica_minutes.iloc[0], floored(point.viol_pct).iloc[0]
     ax.scatter([x], [y], color=color, marker=marker, s=150, edgecolors=edge, linewidths=1.5, zorder=6)
-    ax.annotate(label, (x, y), xytext=(8, 4), textcoords="offset points", fontsize=8, color=INK)
+    offset_pt, align = label_pt
+    ax.annotate(label, (x, y), xytext=offset_pt, textcoords="offset points", fontsize=8, color=INK, ha=align)
 
 
 def main():
@@ -91,7 +101,7 @@ def main():
     rows = pd.read_csv(results)
     headline = calibration.load().get("headline", {}).get("slo_weights", {})
 
-    fig, ax = plt.subplots(figsize=(8, 5.5), facecolor=SURFACE)
+    fig, ax = plt.subplots(figsize=(8, 6.2), facecolor=SURFACE)
     ax.set_facecolor(SURFACE)
     for family in ("oracle", "oracle_pm1", "ppo", "qlearning"):
         if family in set(rows.family):
@@ -103,7 +113,7 @@ def main():
     plot_point(ax, rows, "hpa_tuned", SERIES[HPA_CURVE][0], "*", "tuned HPA", edge=INK)
     plot_point(ax, rows, "hpa_tuned_pm1", SERIES[HPA_CURVE][0], "v", "tuned HPA, one replica per decision", edge=INK)
     for name in ("static_avg", "static_best", "static_peak"):
-        plot_point(ax, rows, name, STATIC_COLOR, "X", name.replace("_", " "))
+        plot_point(ax, rows, name, STATIC_COLOR, "X", name.replace("_", " "), label_pt=STATIC_LABELS_PT[name])
 
     ax.set_yscale("log")
     ax.set_xlabel("replica-minutes per day (cost)", color=INK_MUTED)
@@ -118,7 +128,8 @@ def main():
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(GRID)
-    ax.legend(frameon=False, fontsize=9, labelcolor=INK, loc="upper right")
+    # below the axes, so it never covers points that land in a corner
+    ax.legend(frameon=False, fontsize=9, labelcolor=INK, loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=3)
     fig.tight_layout()
     out = REPO / "results" / "figures" / f"tradeoff_{results.stem}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
