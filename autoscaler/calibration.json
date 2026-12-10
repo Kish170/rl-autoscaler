@@ -107,5 +107,30 @@
       2,
       3
     ]
+  },
+  "ppo": {
+    "learning_rate": 0.0003,
+    "n_steps": 512,
+    "slo_weight": 0.1,
+    "seeds": [
+      0,
+      1
+    ],
+    "validation_day": 4,
+    "learning_rates_searched": [
+      0.0001,
+      0.0003
+    ],
+    "n_steps_searched": [
+      512,
+      2048
+    ],
+    "stamp": {
+      "code_hash": "3699dc5519d4",
+      "slo_ttft_s": 1.52,
+      "max_replicas": 28,
+      "initial_replicas": 8,
+      "agent_code_hash": "54ebd40bfb46"
+    }
   }
 }
