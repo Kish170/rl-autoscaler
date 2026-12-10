@@ -42,9 +42,11 @@ class IntervalStats:
 
 
 class EndpointSimulator:
+    """One episode of the endpoint: replays the trace's requests against a fleet that the policy scales"""
 
     def __init__(self, cfg: SimConfig, trace: Trace, start_s: float, length_s: float):
         self.cfg = cfg
+        self.start_s = float(start_s)
         self.now_s = float(start_s)
         self.episode_end_s = float(start_s + length_s)
         self._load_requests(trace, start_s, self.episode_end_s)
@@ -68,6 +70,8 @@ class EndpointSimulator:
         # requests in flight
         self.request_completions: list[tuple[float, int, int]] = []  # heap of (finish time, replica id, request index)
         self.request_queue: deque[int] = deque()
+        self._prefill_spans: list[tuple[int, float, float]] = []  # (replica id, prefill start, first token time)
+        self._last_prefill_busy_s = 0.0
 
         if not cfg.min_replicas <= cfg.initial_replicas <= cfg.max_replicas:
             raise ValueError(f"initial_replicas={cfg.initial_replicas} must lie in "
@@ -128,6 +132,13 @@ class EndpointSimulator:
         if not self.warm_replicas:
             return 0.0
         return sum(max(self.replicas_to_prefill_free_at[r] - self.now_s, 0.0) for r in self.warm_replicas) / self.total_warm
+
+    @property
+    def prefill_busy_fraction(self) -> float:
+        """Share of the last decision interval that warm replicas' prefill lines were busy, averaged over the replicas warm at its end"""
+        if not self.warm_replicas:
+            return 0.0
+        return self._last_prefill_busy_s / (self.cfg.decision_interval_s * self.total_warm)
 
     @property
     def kv_occupancy(self) -> float:
@@ -243,6 +254,7 @@ class EndpointSimulator:
         self.replicas_to_prefill_free_at[rid] = first_token
         if prefill_start > t:
             self.replicas_to_prefill_starts[rid].append(prefill_start)
+        self._prefill_spans.append((rid, prefill_start, first_token))
 
         batch = self.replicas_to_requests[rid] + 1
         replica_kv = self.replicas_to_kv_sum[rid] + self._kv_list[i]
@@ -277,6 +289,7 @@ class EndpointSimulator:
     def run_interval(self) -> IntervalStats:
         """Process every event up to the end of this decision interval, in time order"""
         stats = IntervalStats()
+        t_start = self.now_s
         t_end = min(self.now_s + self.cfg.decision_interval_s, self.episode_end_s)
         stats.replica_seconds = self.total_replicas * (t_end - self.now_s)
         inf = math.inf
@@ -301,7 +314,15 @@ class EndpointSimulator:
 
         self.now_s = t_end
         stats.slo_violations += self._charge_late_waiters(t_end)
+        self._last_prefill_busy_s = self._pop_prefill_busy_s(t_start, t_end)
         return stats
+
+    def _pop_prefill_busy_s(self, t0: float, t1: float) -> float:
+        """Prefill seconds warm replicas ran during [t0, t1); prefills that ended by t1 are then forgotten"""
+        warm = set(self.warm_replicas)  # draining replicas still clear their lines but no longer count as capacity
+        busy = sum(max(min(end, t1) - max(start, t0), 0.0) for rid, start, end in self._prefill_spans if rid in warm)
+        self._prefill_spans = [span for span in self._prefill_spans if span[2] > t1]
+        return busy
 
     def _charge_late_waiters(self, t: float) -> int:
         """Count requests still in the global queue that can no longer meet the SLO by time t"""
@@ -345,4 +366,8 @@ class EndpointSimulator:
 
     def overdue_waiting(self) -> int:
         """Requests still in the global queue that have already been charged as late"""
-        return sum(self._charged_while_queued[i] for i in self.request_queue)
+        return len(self.overdue_waiting_requests())
+
+    def overdue_waiting_requests(self) -> list[int]:
+        """Indices of the requests still in the global queue that have already been charged as late"""
+        return [i for i in self.request_queue if self._charged_while_queued[i]]
