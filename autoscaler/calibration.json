@@ -1,0 +1,74 @@
+{
+  "slo": {
+    "slo_ttft_s": 1.52,
+    "multiplier": 2.0,
+    "p95_ttft_ample_s": 0.7598,
+    "replicas": 48,
+    "days": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "unavoidable_violation_share": 0.0
+  },
+  "sizing": {
+    "static_avg": 8,
+    "static_best": 21,
+    "static_peak": 22,
+    "max_replicas": 28,
+    "initial_replicas": 8,
+    "budget_headroom": 1.25,
+    "validation_peak_replicas": 24,
+    "prefill_demand_replicas": 7.565,
+    "kv_demand_replicas": 0.1166,
+    "weekdays_for_static_avg": [
+      0,
+      3
+    ],
+    "train_days": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "hpa": {
+    "metric": "prefill_busy",
+    "target": 0.9,
+    "stabilization_s": 600,
+    "meets_slo_on_validation_day": true,
+    "targets_searched": {
+      "in_flight": [
+        0.5,
+        0.75,
+        1.0,
+        1.5,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "prefill_busy": [
+        0.6,
+        0.7,
+        0.8,
+        0.9,
+        0.95
+      ]
+    },
+    "windows_searched_s": [
+      150,
+      300,
+      600,
+      900,
+      1200
+    ],
+    "train_days": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "validation_day": 4
+  }
+}

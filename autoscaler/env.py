@@ -5,17 +5,18 @@ MDP summary:
     * Action: Discrete(3) -> {0: remove a replica, 1: hold, 2: add a replica}
     * Observation: 10 raw (unscaled) features, indexed by the OBS_* constants below: waiting requests, prefill backlog (s), KV occupancy, warm replicas, warming replicas, request rate (/s), token rate (/s), sin and cos of time of day, weekend flag
     * Reward: -(replica cost + SLO penalty + churn penalty) for the interval
-    * Episodes: one day of trace. The task is continuing, so the episode end is a time limit: `truncated=True`, `terminated` is always False
+    * Episodes: one day of trace, sampled from the training days unless told otherwise. The task is continuing, so the episode end is a time limit: `truncated=True`, `terminated` is always False
 
 Notes:
     * Observations are not scaled here: PPO normalizes them with VecNormalize, and tabular Q-learning bins raw values (its bin edges are in seconds)
     * Rates are averaged over the last decision interval
+    * Baselines that change the fleet by more than one replica call apply_delta, which scores the interval exactly like step
 """
 import math
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from .config import EnvConfig
+from .config import TRAIN_DAYS, EnvConfig
 from .metrics import EpisodeRecorder
 from .simulator import EndpointSimulator
 from .trace import DAY_S, Trace
@@ -41,13 +42,14 @@ class AutoscalerEnv(gym.Env):
     def __init__(self, trace: Trace, cfg: EnvConfig | None = None, day_starts: list[int] | None = None):
         """
         trace: per-request trace to replay
-        day_starts: start times (s) an episode may begin at (e.g. train days only)
-            Defaults to every full day in the trace, or 0 if the trace is shorter than a day
+        day_starts: start times (s) an episode may begin at
+            Defaults to the code trace's training days, or 0 if the trace is shorter than a day
         """
         super().__init__()
         self.trace = trace
         self.cfg = cfg or EnvConfig()
-        self.day_starts = day_starts if day_starts is not None else (trace.day_starts() or [0])
+        train_starts = [start for day, start in enumerate(trace.day_starts()) if day in TRAIN_DAYS]
+        self.day_starts = day_starts if day_starts is not None else (train_starts or [0])
         self.action_space = spaces.Discrete(3)
 
         # smallest and largest value each feature can take; counts and rates have no upper limit
@@ -104,7 +106,13 @@ class AutoscalerEnv(gym.Env):
         return self._obs(), self._info()
 
     def step(self, action):
-        delta = ACTION_TO_DELTA[int(action)]
+        return self.apply_delta(ACTION_TO_DELTA[int(action)])
+
+    def apply_delta(self, delta: int):
+        """Change the fleet by any number of replicas (within the budget), then run one decision interval like step
+
+        Not part of the gymnasium API, so call it on the unwrapped env
+        """
         applied = self.sim.scale(delta)
         stats = self.sim.run_interval()
 

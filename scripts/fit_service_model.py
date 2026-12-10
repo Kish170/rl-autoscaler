@@ -8,15 +8,15 @@ Whole-model time for one pass = 32 * (mlp time + attention time). There are two 
     * prefill(ctx): one request reads its whole prompt in one pass -> fit c0 + c1*ctx + c2*ctx^2
     * decode_step(B, K_sum) : B requests each produce one token, total context K_sum -> fit c0 + c1*B + c2*K_sum
 
-Usage: python scripts/fit_service_model.py [--max-batch N] [--max-context N]
+Usage:
+    * python scripts/fit_service_model.py
 
 Notes:
     * Reads the Vidur CSVs from data/raw/vidur/ (fetched by download_traces.py)
     * Writes the coefficients, the fitted range and the fit errors to autoscaler/service_model.json, which config.py loads as the ServiceConfig defaults
-    * Default range: batches up to 256 (the per-replica cap on running requests) and contexts up to 13,312 tokens (the largest prompt + reply)
+    * Fitted range: batches up to the per-replica cap on running requests, contexts a little beyond the largest prompt + reply in the traces
     * Vidur profiled large decode batches only with short contexts, so the decode formula's real limit is the total context in a batch
 """
-import argparse
 import json
 from pathlib import Path
 import numpy as np
@@ -26,6 +26,8 @@ N_LAYERS = 32
 REPO = Path(__file__).resolve().parents[1]
 VIDUR_DIR = REPO / "data" / "raw" / "vidur"
 OUT_PATH = REPO / "autoscaler" / "service_model.json"
+MAX_BATCH = 256  # per-replica cap on running requests, so no decode batch is larger
+MAX_CONTEXT = 13_312  # a Vidur grid point above the largest prompt + reply (12,691 tokens); kept from the original fit
 
 
 def op_time_ms(df: pd.DataFrame) -> pd.Series:
@@ -57,11 +59,6 @@ def print_worst(label: str, inputs: pd.DataFrame, actual_s: np.ndarray, fitted_s
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--max-context", type=int, default=13312, help="largest prompt/context to fit over")
-    parser.add_argument("--max-batch", type=int, default=256, help="largest decode batch to fit over")
-    args = parser.parse_args()
-
     mlp = pd.read_csv(VIDUR_DIR / "mlp.csv")
     att = pd.read_csv(VIDUR_DIR / "attention.csv")
     mlp = mlp[mlp.num_tensor_parallel_workers == 1].assign(ms=op_time_ms).sort_values("num_tokens")
@@ -71,14 +68,14 @@ def main():
         return np.interp(n, mlp.num_tokens, mlp.ms)
 
     # prefill: one request, empty cache, prompt of `prefill_chunk_size` tokens
-    prefill = att[att.is_prefill & (att.kv_cache_size == 0) & (att.prefill_chunk_size <= args.max_context)]
+    prefill = att[att.is_prefill & (att.kv_cache_size == 0) & (att.prefill_chunk_size <= MAX_CONTEXT)]
     ctx = prefill.prefill_chunk_size.to_numpy(dtype=float)
     prefill_y = N_LAYERS * (mlp_ms(ctx) + prefill.ms.to_numpy()) / 1000
     prefill_X = np.c_[np.ones_like(ctx), ctx, ctx ** 2]
     prefill_coef, prefill_err = fit(prefill_X, prefill_y)
 
     # decode: batch of B requests, each with `kv_cache_size` tokens of context
-    decode = att[~att.is_prefill & (att.batch_size <= args.max_batch) & (att.kv_cache_size <= args.max_context)]
+    decode = att[~att.is_prefill & (att.batch_size <= MAX_BATCH) & (att.kv_cache_size <= MAX_CONTEXT)]
     B = decode.batch_size.to_numpy(dtype=float)
     K_sum = B * decode.kv_cache_size.to_numpy(dtype=float)
     decode_y = N_LAYERS * (mlp_ms(B) + decode.ms.to_numpy()) / 1000
@@ -86,7 +83,7 @@ def main():
     decode_coef, decode_err = fit(decode_X, decode_y)
 
     service_model = {
-        "fit_range": {"max_batch": args.max_batch, "max_context": args.max_context, "max_kv_sum": int(K_sum.max())},
+        "fit_range": {"max_batch": MAX_BATCH, "max_context": MAX_CONTEXT, "max_kv_sum": int(K_sum.max())},
         "prefill": {
             "c0_s": prefill_coef[0], "c1_s": prefill_coef[1], "c2_s": prefill_coef[2],
             "points": len(ctx), "median_rel_err": np.median(prefill_err), "max_rel_err": prefill_err.max(),

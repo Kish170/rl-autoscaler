@@ -11,7 +11,7 @@ import argparse
 import dataclasses
 from pathlib import Path
 import pandas as pd
-from autoscaler.config import EnvConfig
+from autoscaler.config import EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
 from autoscaler.policies import HPAPolicy, StaticPolicy
 from autoscaler.trace import load_trace
@@ -25,8 +25,7 @@ def run_policy(trace, cfg: EnvConfig, policy, start_s: float) -> dict:
     policy.reset()
     total_reward, info = 0.0, {}
     while True:
-        delta = policy.act(env.sim)
-        _, r, terminated, truncated, info = env.step(delta + 1)
+        _, r, terminated, truncated, info = env.apply_delta(policy.act(env.sim))
         total_reward += r
         if terminated or truncated:
             break
@@ -56,12 +55,14 @@ def main():
 
     starts = trace.day_starts() or [0]
     delta_t = cfg.sim.decision_interval_s
+    tuned = dict(metric=calibrated("hpa", "metric", "prefill_busy"), target=calibrated("hpa", "target", 0.8),
+                 stabilization_s=calibrated("hpa", "stabilization_s", 300), decision_interval_s=delta_t)
     policies = [
         StaticPolicy(cfg.sim.initial_replicas),
         StaticPolicy(cfg.sim.max_replicas),
-        HPAPolicy(target=0.8, metric="utilization", decision_interval_s=delta_t),
-        HPAPolicy(target=0.6, metric="utilization", decision_interval_s=delta_t),
-        HPAPolicy(target=5.0, metric="queue", decision_interval_s=delta_t),
+        HPAPolicy("prefill_busy", target=0.8, decision_interval_s=delta_t, name="hpa_default"),
+        HPAPolicy(**tuned, name="hpa_tuned"),
+        HPAPolicy(**tuned, max_step=1, name="hpa_tuned_pm1"),
     ]
 
     rows = [run_policy(trace, cfg, pol, starts[d]) for d in args.days for pol in policies]

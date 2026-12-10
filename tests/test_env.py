@@ -4,9 +4,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from gymnasium.utils.env_checker import check_env
-from autoscaler.config import SERVICE_MODEL, EnvConfig, ServiceConfig, SimConfig
+from autoscaler.config import SERVICE_MODEL, TRAIN_DAYS, EnvConfig, ServiceConfig, SimConfig
 from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_KV_OCC, OBS_REQ_RATE, OBS_SIN_TOD,
                             OBS_TOK_RATE, OBS_WAITING, OBS_WARM, OBS_WARMING, OBS_WEEKEND, AutoscalerEnv)
+from autoscaler.metrics import EpisodeRecorder
 from autoscaler.simulator import EndpointSimulator
 from autoscaler.trace import DAY_S, Trace
 
@@ -36,12 +37,24 @@ def small_kv_cfg(replicas: int) -> SimConfig:
 def short_cfg(hours: float = 2) -> EnvConfig:
     cfg = EnvConfig()
     cfg.episode_s = int(hours * 3600)
+    cfg.sim.max_replicas, cfg.sim.initial_replicas = 16, 4
     return cfg
 
 
 @pytest.mark.filterwarnings("ignore:.*maximum value is infinity")  # counts and rates have no upper limit, so inf is the true bound
 def test_gymnasium_api():
     check_env(AutoscalerEnv(random_trace(), short_cfg()), skip_render_check=True)
+
+
+def test_observations_stay_finite_over_an_overloaded_episode():
+    cfg = short_cfg(1)
+    cfg.sim.initial_replicas = 1
+    env = AutoscalerEnv(random_trace(hours=1, rate=150), cfg)
+    obs, _ = env.reset(options={"start_s": 0})
+    truncated = False
+    while not truncated:
+        assert np.all(np.isfinite(obs)) and obs.shape == (N_OBS,)
+        obs, _, _, truncated, _ = env.step(1)
 
 
 def test_episode_truncates_and_never_terminates():
@@ -105,6 +118,13 @@ def test_lone_request_timing_is_exact():
     step = s.decode_step_s(1, 2000 + 21 / 2)
     assert np.isclose(sim.ttft[0], prefill)
     assert np.isclose(sim.e2e[0], prefill + 20 * step)
+
+
+def test_tpot_is_decode_time_per_output_token_after_the_first():
+    cfg = SimConfig(initial_replicas=1)
+    sim = EndpointSimulator(cfg, hand_trace([10.25], [2000], [21]), 0, 60)
+    sim.run_interval()
+    assert np.isclose(EpisodeRecorder().summary(sim)["p95_tpot_s"], cfg.service.decode_step_s(1, 2000 + 21 / 2))
 
 
 def test_full_replica_makes_request_wait_until_a_slot_frees():
@@ -231,6 +251,29 @@ def test_signals_count_requests_waiting_in_prefill_lines():
     assert sim.in_flight_per_replica == 3
 
 
+def test_prefill_busy_fraction_splits_prefills_across_intervals():
+    # request 0 prefills inside the first 30 s; request 1 starts 0.1 s before the boundary; request 2 waits behind it
+    cfg = SimConfig(initial_replicas=1)
+    sim = EndpointSimulator(cfg, hand_trace([1.0, 29.9, 29.95], [8000, 8000, 8000], [5, 5, 5]), 0, 60)
+    prefill = float(cfg.service.prefill_s(8000))
+    sim.run_interval()
+    assert np.isclose(sim.prefill_busy_fraction, (prefill + 0.1) / 30)
+    sim.run_interval()
+    assert np.isclose(sim.prefill_busy_fraction, (2 * prefill - 0.1) / 30)
+
+
+def test_prefill_busy_fraction_leaves_out_draining_replicas():
+    # 40 long prompts just before the boundary leave both lines busy well into the next interval
+    cfg = SimConfig(initial_replicas=2)
+    sim = EndpointSimulator(cfg, hand_trace(np.full(40, 29.0), np.full(40, 8000), np.full(40, 5)), 0, 60)
+    sim.run_interval()
+    sim.scale(-1)
+    kept = sim.warm_replicas[0]
+    backlog_s = sim.replicas_to_prefill_free_at[kept] - 30
+    sim.run_interval()
+    assert np.isclose(sim.prefill_busy_fraction, min(backlog_s, 30) / 30)
+
+
 def test_interval_charges_add_up_to_the_episode_violation_count():
     cfg = SimConfig(initial_replicas=1)
     # one replica at 150 requests/s is badly overloaded, so requests are charged both at admission and while queued
@@ -273,6 +316,31 @@ def test_more_replicas_means_fewer_violations():
                 return info["episode_metrics"]["slo_violation_rate"]
 
     assert violations(1) > violations(8)
+
+
+def test_apply_delta_moves_several_replicas_and_counts_all_of_them_as_churn():
+    env = AutoscalerEnv(random_trace(), short_cfg(1))
+    env.reset(options={"start_s": 0})
+    _, _, _, _, info = env.apply_delta(3)
+    assert info["applied_delta"] == 3 and env.sim.total_replicas == env.cfg.sim.initial_replicas + 3
+    while not env.step(1)[3]:
+        pass
+    assert env.recorder.summary(env.sim)["churn"] == 3
+
+
+def test_step_is_apply_delta_with_one_replica():
+    envs = [AutoscalerEnv(random_trace(), short_cfg(1)) for _ in range(2)]
+    for env in envs:
+        env.reset(options={"start_s": 0})
+    by_step, by_delta = envs[0].step(2), envs[1].apply_delta(1)
+    assert np.array_equal(by_step[0], by_delta[0]) and by_step[1:4] == by_delta[1:4]
+
+
+def test_episodes_start_on_training_days_by_default():
+    trace = hand_trace(np.linspace(10.0, 7 * DAY_S - 0.1, 1000), np.full(1000, 500), np.full(1000, 5))
+    env = AutoscalerEnv(trace, short_cfg(1))
+    starts = {env.reset(seed=seed)[1]["now_s"] for seed in range(50)}
+    assert starts == {d * DAY_S for d in TRAIN_DAYS}
 
 
 def test_cold_start_delays_capacity():
