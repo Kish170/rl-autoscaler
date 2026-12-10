@@ -5,6 +5,7 @@
     * SLO weights (lambda) for the RL agents and trade-off curves: the range over which the oracle goes from
       mostly late to almost never late
     * RL agents' training settings: the best mean return over seeds on the validation day
+    * Headline SLO weight of each RL agent and oracle: the cheapest weight meeting the SLO on the validation day
 """
 from collections.abc import Sequence
 import numpy as np
@@ -57,3 +58,20 @@ def pick_best_validation_return(runs: pd.DataFrame, setting_columns: list[str]):
     runs has one row per (settings, seed) with the validation-day "return"
     """
     return runs.groupby(setting_columns)["return"].mean().idxmax()
+
+
+def pick_headline_weights(runs: pd.DataFrame, max_violation_rate: float) -> dict[str, tuple[float, bool]]:
+    """Per policy family, the SLO weight that is cheapest on the validation day among those meeting the SLO there
+
+    runs has one row per (family, slo_weight, seed) with slo_violation_rate and replica_minutes; seeds are averaged
+    first. Returns family -> (weight, whether it meets the SLO); if no weight does, the fewest violations win.
+    """
+    picks = {}
+    for family, rows in runs.groupby("family"):
+        by_weight = rows.groupby("slo_weight")[["slo_violation_rate", "replica_minutes"]].mean()
+        within_slo = by_weight[by_weight.slo_violation_rate <= max_violation_rate]
+        if within_slo.empty:
+            picks[family] = (float(by_weight.slo_violation_rate.idxmin()), False)
+        else:
+            picks[family] = (float(within_slo.replica_minutes.idxmin()), True)
+    return picks
