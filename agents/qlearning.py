@@ -1,19 +1,36 @@
 """Tabular Q-learning agent over a discretized observation
 
     * State: prefill backlog relative to the TTFT SLO, warm replicas, time of day, whether a replica is warming,
-      and whether it is a weekend
+      and how busy the warm replicas' prefill lines were (the load signal the HPA rule scales on)
     * Learns by one-step Q-learning while exploring, then acts greedily on the learned table
     * The table and its visit counts are saved, so the learned policy can be plotted state by state
 """
 import math
+from dataclasses import dataclass
 import numpy as np
-from autoscaler.config import QLearningConfig, SimConfig
-from autoscaler.env import OBS_BACKLOG, OBS_COS_TOD, OBS_SIN_TOD, OBS_WARM, OBS_WARMING, OBS_WEEKEND
+from autoscaler.config import SimConfig
+from autoscaler.env import OBS_BACKLOG, OBS_COS_TOD, OBS_PREFILL_BUSY, OBS_SIN_TOD, OBS_WARM, OBS_WARMING
 
 BACKLOG_EDGES_T = (0.0, 0.25, 0.5, 1.0)
+# spans the busy-fraction targets the HPA rule is tuned over, so the agent can tell idle replicas from nearly full ones
+BUSY_EDGES = (0.5, 0.7, 0.9)
 N_TIME_BUCKETS = 6
 N_ACTIONS = 3
 HOLD = 1
+
+
+@dataclass
+class QLearningConfig:
+    """Tabular Q-learning settings
+
+    Epsilon falls linearly from epsilon_start to epsilon_end over the first epsilon_decay_fraction of the episodes, then stays at epsilon_end
+    """
+    alpha: float = 0.1
+    gamma: float = 0.99
+    epsilon_start: float = 1.0
+    epsilon_end: float = 0.05
+    epsilon_decay_fraction: float = 0.6
+    episodes: int = 200
 
 
 class QLearningAgent:
@@ -21,8 +38,7 @@ class QLearningAgent:
         self.ql = ql or QLearningConfig()
         self.backlog_edges_s = np.array(BACKLOG_EDGES_T) * cfg.slo_ttft_s
         self.max_replicas = cfg.max_replicas
-        self.state_shape = (len(BACKLOG_EDGES_T) + 1, cfg.max_replicas + 1, N_TIME_BUCKETS, 2,
-                            2 if self.ql.use_weekend else 1)
+        self.state_shape = (len(BACKLOG_EDGES_T) + 1, cfg.max_replicas + 1, N_TIME_BUCKETS, 2, len(BUSY_EDGES) + 1)
         self.n_states = int(np.prod(self.state_shape))
         self.q = np.zeros((self.n_states, N_ACTIONS))
         self.visits = np.zeros((self.n_states, N_ACTIONS), dtype=np.int64)
@@ -42,8 +58,8 @@ class QLearningAgent:
         angle = math.atan2(obs[OBS_SIN_TOD], obs[OBS_COS_TOD]) % (2 * math.pi)
         time_bucket = min(int(angle / (2 * math.pi) * N_TIME_BUCKETS), N_TIME_BUCKETS - 1)
         warming = int(obs[OBS_WARMING] > 0)
-        weekend = int(obs[OBS_WEEKEND] > 0.5) if self.ql.use_weekend else 0
-        return int(np.ravel_multi_index((backlog, warm, time_bucket, warming, weekend), self.state_shape))
+        busy = int(np.searchsorted(BUSY_EDGES, obs[OBS_PREFILL_BUSY], side="left"))
+        return int(np.ravel_multi_index((backlog, warm, time_bucket, warming, busy), self.state_shape))
 
     def greedy_action(self, s: int) -> int:
         """Best action tried in state s; hold when nothing was tried there or on ties"""
@@ -90,7 +106,7 @@ class QLearningAgent:
         visits = np.load(f"{path_stem}_visits.npy")
         if q.shape != self.q.shape or visits.shape != self.visits.shape:
             raise ValueError(f"saved table has shape {q.shape}, this agent expects {self.q.shape} "
-                             "(trained with a different max_replicas or use_weekend?)")
+                             "(trained with a different max_replicas or state bins?)")
         self.q, self.visits = q, visits
 
     def train(self, env, n_episodes: int | None = None, seed: int = 0) -> list[float]:

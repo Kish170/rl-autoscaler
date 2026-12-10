@@ -16,8 +16,8 @@ import dataclasses
 import json
 from pathlib import Path
 import pandas as pd
-from agents.qlearning import QLearningAgent
-from autoscaler.config import EnvConfig, QLearningConfig, calibrated
+from agents.qlearning import QLearningAgent, QLearningConfig
+from autoscaler.config import EnvConfig, calibrated
 from autoscaler.env import AutoscalerEnv
 from autoscaler.fixed_fleet import run_in_parallel, trace_path
 from autoscaler.trace import Trace

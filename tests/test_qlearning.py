@@ -4,13 +4,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from agents.qlearning import HOLD, QLearningAgent
-from autoscaler.config import EnvConfig, QLearningConfig, SimConfig
-from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_SIN_TOD, OBS_WARM, OBS_WARMING, OBS_WEEKEND,
+from autoscaler.config import EnvConfig, SimConfig
+from autoscaler.env import (N_OBS, OBS_BACKLOG, OBS_COS_TOD, OBS_PREFILL_BUSY, OBS_SIN_TOD, OBS_WARM, OBS_WARMING,
                             AutoscalerEnv)
 from autoscaler.trace import Trace
 
 
-def make_obs(backlog_s=0.0, warm=4, warming=0, hour=12.5, weekend=0.0) -> np.ndarray:
+def make_obs(backlog_s=0.0, warm=4, warming=0, hour=12.5, busy=0.0) -> np.ndarray:
     obs = np.zeros(N_OBS, dtype=np.float32)
     angle = 2 * math.pi * hour / 24
     obs[OBS_BACKLOG] = backlog_s
@@ -18,7 +18,7 @@ def make_obs(backlog_s=0.0, warm=4, warming=0, hour=12.5, weekend=0.0) -> np.nda
     obs[OBS_WARMING] = warming
     obs[OBS_SIN_TOD] = math.sin(angle)
     obs[OBS_COS_TOD] = math.cos(angle)
-    obs[OBS_WEEKEND] = weekend
+    obs[OBS_PREFILL_BUSY] = busy
     return obs
 
 
@@ -41,13 +41,19 @@ def test_time_of_day_buckets():
         assert bins(agent, make_obs(hour=hour))[2] == expected, hour
 
 
-def test_replica_warming_and_weekend_axes():
+def test_busy_bins_including_the_edges():
+    agent = QLearningAgent(SimConfig())
+    # edges 0.5 / 0.7 / 0.9; a busy fraction on an edge falls in the lower bin, like the backlog
+    cases = {0.0: 0, 0.5: 0, 0.6: 1, 0.7: 1, 0.85: 2, 0.9: 2, 0.95: 3, 1.0: 3}
+    for busy, expected in cases.items():
+        assert bins(agent, make_obs(busy=busy))[4] == expected, busy
+
+
+def test_replica_and_warming_axes():
     agent = QLearningAgent(SimConfig(max_replicas=16))
-    assert bins(agent, make_obs(warm=7, warming=0, weekend=0.0))[1:] == (7, 3, 0, 0)
-    assert bins(agent, make_obs(warm=16, warming=2, weekend=1.0))[1:] == (16, 3, 1, 1)
-    no_weekend = QLearningAgent(SimConfig(max_replicas=16), QLearningConfig(use_weekend=False))
-    assert bins(no_weekend, make_obs(weekend=1.0))[4] == 0
-    assert no_weekend.n_states * 2 == agent.n_states
+    assert agent.state_shape == (5, 17, 6, 2, 4)
+    assert bins(agent, make_obs(warm=7, warming=0))[1:4] == (7, 3, 0)
+    assert bins(agent, make_obs(warm=16, warming=2))[1:4] == (16, 3, 1)
 
 
 def test_update_matches_the_hand_calculation():
